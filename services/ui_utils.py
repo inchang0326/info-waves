@@ -1,10 +1,15 @@
+import re
+import html
+import base64
+import hashlib
+import urllib.parse
 from services.logger_utils import setup_logger
 
 logger = setup_logger(__name__)
 
 def get_brand_logo(brand_name: str) -> str:
     """
-    Returns the real official brand logo URL (Favicon / CDN) if available online as primary default.
+    브랜드 공식 Favicon 및 CDN 로고 URL을 반환하며, 매칭되지 않는 경우 기본 배지를 반환합니다.
     """
     if not brand_name or not isinstance(brand_name, str):
         return "https://www.google.com/s2/favicons?domain=google.com&sz=128"
@@ -55,7 +60,7 @@ def get_brand_logo(brand_name: str) -> str:
         "뚜레쥬르": "https://www.google.com/s2/favicons?domain=tlj.co.kr&sz=128",
         "배스킨라빈스": "https://www.google.com/s2/favicons?domain=baskinrobbins.co.kr&sz=128",
 
-        # H&B / 유통 / 의류 / 영화관 / IT
+        # H&B / 유통 / 의류 / 영화관
         "올리브영": "https://www.google.com/s2/favicons?domain=oliveyoung.co.kr&sz=128",
         "Olive Young": "https://www.google.com/s2/favicons?domain=oliveyoung.co.kr&sz=128",
         "홈플러스": "https://www.google.com/s2/favicons?domain=homeplus.co.kr&sz=128",
@@ -72,7 +77,7 @@ def get_brand_logo(brand_name: str) -> str:
         "CGV": "https://www.google.com/s2/favicons?domain=cgv.co.kr&sz=128",
         "롯데시네마": "https://www.google.com/s2/favicons?domain=lottecinema.co.kr&sz=128",
 
-        # 통신사 / 금융 / 커뮤니티
+        # 통신사 / 금융
         "SKT": "https://www.google.com/s2/favicons?domain=tworld.co.kr&sz=128",
         "KT": "https://www.google.com/s2/favicons?domain=kt.com&sz=128",
         "유플러스": "https://www.google.com/s2/favicons?domain=lguplus.com&sz=128",
@@ -104,8 +109,6 @@ def get_brand_logo(brand_name: str) -> str:
         if key in brand_clean:
             return logo_url
 
-    # Fallback to automatic domain inference
-    import re
     eng_match = re.search(r'[a-zA-Z0-9]{3,}', brand_clean)
     if eng_match:
         inferred_domain = f"{eng_match.group(0).lower()}.co.kr"
@@ -116,10 +119,8 @@ def get_brand_logo(brand_name: str) -> str:
 
 def get_brand_fallback_badge(brand_name: str) -> str:
     """
-    Returns custom vibrant SVG Base64 badge as a 100% reliable fallback target for onerror events.
+    이미지 로드 실패 시 표시할 Base64 SVG 배지를 생성합니다.
     """
-    import base64
-
     if not brand_name or not isinstance(brand_name, str):
         display_text = "?"
     else:
@@ -196,7 +197,11 @@ def get_brand_fallback_badge(brand_name: str) -> str:
     b64_badge = base64.b64encode(svg_badge.encode("utf-8")).decode("utf-8")
     return f"data:image/svg+xml;base64,{b64_badge}"
 
+
 def inject_global_clipboard_script():
+    """
+    테마 토글, 주소 복사 및 Folium iframe 커서 유지를 위한 글로벌 클립보드 스크립트를 주입합니다.
+    """
     import streamlit.components.v1 as components
     js = """
     <script>
@@ -211,19 +216,6 @@ def inject_global_clipboard_script():
             const script = parentDoc.createElement('script');
             script.id = 'info-waves-global-js-v3';
             script.innerHTML = `
-                window.updateFoliumRadius = function(radiusMeters) {
-                    try {
-                        const iframe = document.querySelector('iframe[title="streamlit_folium.st_folium"]');
-                        if (iframe && iframe.contentWindow && iframe.contentWindow.map_div) {
-                            iframe.contentWindow.map_div.eachLayer(function(l) {
-                                if (l.setRadius && l.getRadius && l.getRadius() > 50) {
-                                    l.setRadius(radiusMeters);
-                                }
-                            });
-                        }
-                    } catch(e) {}
-                };
-
                 setInterval(function() {
                     try {
                         const iframe = document.querySelector('iframe[title="streamlit_folium.st_folium"]');
@@ -292,21 +284,15 @@ def inject_global_clipboard_script():
             `;
             parentDoc.head.appendChild(script);
         }
-    } catch (e) {
-    }
+    } catch (e) {}
     </script>
     """
     components.html(js, width=0, height=0)
 
-import html
 
 def generate_card_html(brand: str, title: str, link: str, branches: list = None) -> str:
     """
-    Generates a self-contained HTML card with embedded inline styles.
-    - Clicking the card header/title area opens the detail link directly in a new tab.
-    - Branch list is collapsible under "주변 매칭" label.
-    - Each branch shows road address as inline tooltip on hover with copy button.
-    - R2: Displays detailed popup store event description, status badge, operating hours, and links.
+    혜택 리스트에 표시되는 인라인 스타일 카드 HTML을 생성합니다.
     """
     logo_url = get_brand_logo(brand)
     fallback_badge = get_brand_fallback_badge(brand)
@@ -315,50 +301,20 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
     if "xn--v69ak0xskm.com" in href:
         target_item = (branches[0] if (branches and len(branches) > 0) else None)
         if target_item and target_item.get("lat") and target_item.get("lon"):
-            import urllib.parse
             href = f"https://map.kakao.com/link/map/{urllib.parse.quote(brand)},{target_item.get('lat')},{target_item.get('lon')}"
         elif target_item and target_item.get("address"):
-            import urllib.parse
             search_query = f"{brand} {target_item.get('address')}".strip()
             href = f"https://map.kakao.com/link/search/{urllib.parse.quote(search_query)}"
 
     escaped_brand = html.escape(str(brand or ""))
     escaped_title = html.escape(str(title or ""))
 
-    # Event details block for popup store items
-    event_details_html = ""
-    target_item = (branches[0] if (branches and len(branches) > 0) else None)
-    if target_item and target_item.get("description"):
-        desc = html.escape(str(target_item.get("description", "")))
-        status = html.escape(str(target_item.get("event_status", "🔥 진행중")))
-        schedule = html.escape(str(target_item.get("schedule", "")))
-        content = html.escape(str(target_item.get("event_content", "")))
-        src_url = target_item.get("source_url") or href
-
-        schedule_block = f'<div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">📅 {schedule}</div>' if schedule else ''
-        content_block = f'<div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">🏷️ {content}</div>' if content else ''
-
-        event_details_html = (
-            f'<div class="event-details-box" style="margin-top: 12px; padding: 12px; background: rgba(254, 243, 199, 0.15); border: 1px solid rgba(217, 119, 6, 0.3); border-radius: 12px;">'
-            f'<div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">'
-            f'<span style="background: #FEF3C7; color: #D97706; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;">{status}</span>'
-            f'<a href="{src_url}" target="_blank" rel="noopener noreferrer" style="font-size: 12px; color: #059669; font-weight: 700; text-decoration: none;">🔗 행사 소식</a>'
-            f'</div>'
-            f'<div style="font-size: 13px; font-weight: 600; color: var(--text-main); line-height: 1.4;">{desc}</div>'
-            f'{schedule_block}'
-            f'{content_block}'
-            f'</div>'
-        )
-
-    # Branch section: collapsible "주변 매칭"
     branches_html = ""
     if branches:
-        import urllib.parse
         branch_items = ""
         for b in branches:
             name = html.escape(str(b.get('target', '')))
             road_addr = str(b.get('road_address', '') or b.get('address', ''))
-            # Escape special characters for safe JS/HTML embedding
             safe_addr = road_addr.replace('"', '&quot;').replace("'", "&#39;").replace('\n', ' ').replace('\r', '')
             
             if road_addr:
@@ -396,9 +352,8 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
             f'</details>'
         )
 
-    import hashlib
     card_id = "c" + hashlib.md5(f"{brand}{title}".encode()).hexdigest()[:8]
-
+    target_item = (branches[0] if (branches and len(branches) > 0) else None)
     safe_item = target_item or {}
     contents = (html.escape(str(safe_item.get("description", ""))) + " " + html.escape(str(safe_item.get("event_content", "")))).strip()
     contents = contents or escaped_title
@@ -416,23 +371,11 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
 
     card_html = (
         f'<div id="{card_id}" class="info-card">'
-
-        # Clickable area: logo + brand + title → opens detail link in a new window
         f'<a href="{href}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, \'_blank\', \'noopener,noreferrer\'); return false;" class="info-card-link">'
-
-        # Card header: logo + brand name
-        f'<div class="info-card-header">'
-        f'{header_content}'
-        f'</div>'
-
-        # Card body: title
+        f'<div class="info-card-header">{header_content}</div>'
         f'<div class="info-card-title">{contents}</div>'
-
-        + f'</a>'
-
-        # Branch section: outside the link, collapsible
+        f'</a>'
         + (f'<div class="info-card-branches">{branches_html}</div>' if branches_html else '')
-
         + f'</div>'
     )
     return card_html
@@ -440,17 +383,19 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
 
 def generate_mini_popup_html(brand: str, title: str, link: str, item_dict: dict = None) -> str:
     """
-    Generates a lightweight, inline-styled HTML for Folium Map Popups with R2 Popup event detail support.
+    Folium 지도 마커용 경량 팝업 HTML을 생성합니다.
+    JS 문자열 파싱 충돌을 방지하기 위해 개행 및 불필요한 공백을 완전히 제거하여 반환합니다.
     """
-    import urllib.parse
     logo_url = get_brand_logo(brand)
     fallback_url = get_brand_fallback_badge(brand)
+    
     href = link if (link and link.startswith("http")) else f"https://search.naver.com/search.naver?query={html.escape(link or brand)}"
-    escaped_brand = html.escape(str(brand or ""))
-    escaped_title = html.escape(str(title or ""))
+    escaped_brand = html.escape(str(brand or "").strip().replace("\n", " ").replace("\r", ""))
+    escaped_title = html.escape(str(title or "").strip().replace("\n", " ").replace("\r", ""))
     
     kakaomap_btn = ""
     show_detail_btn = True
+    
     if item_dict:
         lat = item_dict.get("lat")
         lon = item_dict.get("lon")
@@ -479,52 +424,37 @@ def generate_mini_popup_html(brand: str, title: str, link: str, item_dict: dict 
     detail_btn = f'<a href="{href}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, \'_blank\', \'noopener,noreferrer\'); return false;" style="font-size: 12px; color: #2563EB; text-decoration: none; font-weight: 700;">자세히 보기</a>' if show_detail_btn else ""
     
     if item_dict and item_dict.get("description"):
-        desc = html.escape(str(item_dict.get("description", "")))
-        
+        desc = html.escape(str(item_dict.get("description", "")).strip().replace("\n", " ").replace("\r", ""))
         category = item_dict.get("category", "")
         hide_logo = category in ["추천 맛집", "가볼만한 곳", "대형 이벤트", "거지맵 (가성비 식당 & 초저가 혜택)", "팝업스토어 & 전시/행사"]
-        if hide_logo:
-            logo_html = ""
-        else:
-            logo_html = f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_url}\';" style="width: 24px; height: 24px; border-radius: 6px; margin-right: 8px; border: 1px solid #e5e7eb; object-fit: contain; background: white;" />'
+        
+        logo_html = "" if hide_logo else f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_url}\';" style="width: 24px; height: 24px; border-radius: 6px; margin-right: 8px; border: 1px solid #e5e7eb; object-fit: contain; background: white;" />'
 
-        return f"""
-        <div style="font-family: 'Pretendard', -apple-system, sans-serif; min-width: 220px; padding: 6px;">
-            <div style="display: flex; align-items: center; margin-bottom: 8px;">
-                {logo_html}
-                <strong style="font-size: 14px; color: #111827;">{escaped_brand}</strong>
-            </div>
-            <div style="font-size: 13px; font-weight: 600; color: #1F2937; margin-bottom: 8px; line-height: 1.4; word-break: keep-all;">
-                {desc}
-            </div>
-            <div style="display: flex; gap: 8px;">
-                {detail_btn}
-                {kakaomap_btn}
-            </div>
-        </div>
-        """
+        raw_popup = (
+            f'<div style="font-family: \'Pretendard\', -apple-system, sans-serif; min-width: 220px; padding: 6px;">'
+            f'<div style="display: flex; align-items: center; margin-bottom: 8px;">{logo_html}<strong style="font-size: 14px; color: #111827;">{escaped_brand}</strong></div>'
+            f'<div style="font-size: 13px; font-weight: 600; color: #1F2937; margin-bottom: 8px; line-height: 1.4; word-break: keep-all;">{desc}</div>'
+            f'<div style="display: flex; gap: 8px;">{detail_btn}{kakaomap_btn}</div>'
+            f'</div>'
+        )
+        return " ".join(raw_popup.split())
 
-    return f"""
-    <div style="font-family: 'Pretendard', -apple-system, sans-serif; min-width: 200px; padding: 4px;">
-        <div style="display: flex; align-items: center; margin-bottom: 8px;">
-            <img src="{logo_url}" onerror="this.onerror=null;this.src='{fallback_url}';" style="width: 24px; height: 24px; border-radius: 6px; margin-right: 8px; border: 1px solid #e5e7eb; object-fit: contain; background: white;" />
-            <strong style="font-size: 14px; color: #111827;">{escaped_brand}</strong>
-        </div>
-        <div style="font-size: 13px; color: #4B5563; margin-bottom: 12px; line-height: 1.4; word-break: keep-all;">
-            {escaped_title}
-        </div>
-        <div style="display: flex; gap: 8px;">
-            {detail_btn}
-            {kakaomap_btn}
-        </div>
-    </div>
-    """
+    raw_popup = (
+        f'<div style="font-family: \'Pretendard\', -apple-system, sans-serif; min-width: 200px; padding: 4px;">'
+        f'<div style="display: flex; align-items: center; margin-bottom: 8px;">'
+        f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_url}\';" style="width: 24px; height: 24px; border-radius: 6px; margin-right: 8px; border: 1px solid #e5e7eb; object-fit: contain; background: white;" />'
+        f'<strong style="font-size: 14px; color: #111827;">{escaped_brand}</strong>'
+        f'</div>'
+        f'<div style="font-size: 13px; color: #4B5563; margin-bottom: 12px; line-height: 1.4; word-break: keep-all;">{escaped_title}</div>'
+        f'<div style="display: flex; gap: 8px;">{detail_btn}{kakaomap_btn}</div>'
+        f'</div>'
+    )
+    return " ".join(raw_popup.split())
 
 
 def get_zoom_for_radius(radius_km: float) -> int:
     """
-    Returns an appropriate Leaflet zoom level for a given search radius in km.
-    Ensures that the entire radius circle fits perfectly on the screen.
+    탐색 반경(km)에 맞는 적절한 Leaflet 줌 레벨을 반환합니다.
     """
     if radius_km <= 0.5:
         return 16
@@ -542,24 +472,23 @@ def get_zoom_for_radius(radius_km: float) -> int:
 
 def format_expander_title(category: str, count: int) -> str:
     """
-    Formats the category title for expanders with clean text and count.
+    카테고리 Expander 제목을 포맷팅합니다.
     """
     clean_cat = category.replace(" 혜택", "").replace(" 통합", "")
-    if clean_cat == "외식/패스트푸드 및 피자/치킨":
-        clean_cat = "패스트푸드"
-    elif clean_cat == "카페 및 베이커리/디저트":
-        clean_cat = "카페/디저트"
-    elif clean_cat == "백화점 및 프리미엄 아울렛":
-        clean_cat = "백화점/아울렛"
-    elif clean_cat == "여가 및 쇼핑":
-        clean_cat = "여가/쇼핑"
-    elif clean_cat == "영화관 및 문화/테마파크":
-        clean_cat = "영화관/문화"
-    elif clean_cat == "팝업스토어 & 전시/행사":
-        clean_cat = "팝업스토어"
-    elif clean_cat == "거지맵 (가성비 식당 & 초저가)":
-        clean_cat = "거지맵 (가성비 식당)"
-    elif "거지맵" in clean_cat:
+    mapping = {
+        "외식/패스트푸드 및 피자/치킨": "패스트푸드",
+        "카페 및 베이커리/디저트": "카페/디저트",
+        "백화점 및 프리미엄 아울렛": "백화점/아울렛",
+        "여가 및 쇼핑": "여가/쇼핑",
+        "영화관 및 문화/테마파크": "영화관/문화",
+        "팝업스토어 & 전시/행사": "팝업스토어",
+        "거지맵 (가성비 식당 & 초저가)": "거지맵 (가성비 식당)",
+    }
+    for k, v in mapping.items():
+        if k in clean_cat:
+            clean_cat = v
+            break
+    if "거지맵" in clean_cat:
         clean_cat = "거지맵 (가성비 식당)"
         
     return f"{clean_cat} ({count}개)"
@@ -567,8 +496,7 @@ def format_expander_title(category: str, count: int) -> str:
 
 def infer_category_from_brand(brand: str, category: str = "") -> str:
     """
-    Infers the correct category from the brand name if category is missing, empty, or '기타'.
-    Prevents any brand from collapsing into '기타' or unclassified fallback icons.
+    브랜드명을 분석하여 누락되었거나 모호한 카테고리를 자동 보정합니다.
     """
     if category and category not in ["기타", "내 주변 매장 혜택", "알 수 없음", ""]:
         return category
@@ -600,49 +528,39 @@ def infer_category_from_brand(brand: str, category: str = "") -> str:
 
 def get_category_marker_icon(brand: str, category: str = "") -> dict:
     """
-    Returns custom Folium Icon parameters (color, icon, icon_color, prefix) based on brand and category.
+    브랜드 및 카테고리에 맞는 맞춤형 Folium 아이콘 스타일 딕셔너리를 반환합니다.
     """
     effective_cat = infer_category_from_brand(brand, category)
     b_lower = str(brand or "").lower()
     c_lower = str(effective_cat or "").lower()
     
-    # 0. GuziMap (Beggar Map) Cheap Eatery - Unique Black Pin + Yellow Cutlery Icon
     if "거지맵" in b_lower or "거지맵" in c_lower or "가성비" in c_lower:
         return {"color": "black", "icon": "cutlery", "icon_color": "yellow", "prefix": "fa"}
 
-    # 1. Pop-up Store & Exhibition / Event - Unique Black Pin + Yellow Star Icon
     if "팝업" in b_lower or "팝업" in c_lower or "전시" in c_lower or "팝플리" in b_lower or "팝가" in b_lower or "헤이팝" in b_lower or ("더현대" in b_lower and "아울렛" not in b_lower):
         return {"color": "black", "icon": "star", "icon_color": "yellow", "prefix": "fa"}
         
-    # 2. Convenience Store
     if "편의점" in c_lower or b_lower in ["cu", "gs25", "세븐일레븐", "이마트24", "씨유", "지에스25"]:
         return {"color": "green", "icon": "shopping-cart", "icon_color": "white", "prefix": "fa"}
         
-    # 3. Department Store & Premium Outlet
     if "백화점" in c_lower or "아울렛" in c_lower or "백화점" in b_lower or "아울렛" in b_lower:
         return {"color": "purple", "icon": "gift", "icon_color": "white", "prefix": "fa"}
 
-    # 4. Movie Theater / Culture / Theme Park
     if "영화" in c_lower or "극장" in c_lower or "cgv" in b_lower or "메가박스" in b_lower or "롯데시네마" in b_lower or "롯데월드" in b_lower or "에버랜드" in b_lower:
         return {"color": "darkpurple", "icon": "film", "icon_color": "white", "prefix": "fa"}
 
-    # 5. H&B Store (Olive Young / Daiso)
     if "h&b" in c_lower or "올리브영" in b_lower or "다이소" in b_lower:
         return {"color": "lightred", "icon": "heart", "icon_color": "white", "prefix": "fa"}
 
-    # 6. Cafe & Bakery & Dessert
     if "카페" in c_lower or "커피" in c_lower or "베이커리" in c_lower or "디저트" in c_lower or "스타벅스" in b_lower or "투썸" in b_lower or "이디야" in b_lower or "메가커피" in b_lower or "컴포즈" in b_lower or "빽다방" in b_lower or "할리스" in b_lower or "던킨" in b_lower or "파리바게" in b_lower or "뚜레쥬르" in b_lower or "배스킨" in b_lower or "설빙" in b_lower or "폴바셋" in b_lower or "아티제" in b_lower or "더벤티" in b_lower or "요아정" in b_lower:
         return {"color": "orange", "icon": "coffee", "icon_color": "white", "prefix": "fa"}
 
-    # 7. Fast Food / Restaurant / Pizza / Chicken / Food
     if "외식" in c_lower or "패스트푸드" in c_lower or "치킨" in c_lower or "피자" in c_lower or "버거" in b_lower or "치킨" in b_lower or "피자" in b_lower or "떡볶이" in b_lower or "서브웨이" in b_lower or "써브웨이" in b_lower or "한솥" in b_lower or "본죽" in b_lower or "보쌈" in b_lower or "두끼" in b_lower or "홍콩반점" in b_lower:
         return {"color": "red", "icon": "cutlery", "icon_color": "white", "prefix": "fa"}
 
-    # 8. Large Mart / SSM
     if "마트" in c_lower or "이마트" in b_lower or "홈플러스" in b_lower or "롯데마트" in b_lower or "코스트코" in b_lower or "트레이더스" in b_lower:
         return {"color": "darkblue", "icon": "shopping-bag", "icon_color": "white", "prefix": "fa"}
 
-    # 9. Leisure & Shopping & Fashion
     if "여가" in c_lower or "쇼핑" in c_lower or "스파오" in b_lower or "유니클로" in b_lower or "탑텐" in b_lower or "무신사" in b_lower or "abc" in b_lower or "쏘카" in b_lower or "주유" in c_lower or "칼텍스" in b_lower or "무인양품" in b_lower or "모던하우스" in b_lower or "아트박스" in b_lower:
         return {"color": "cadetblue", "icon": "shopping-bag", "icon_color": "white", "prefix": "fa"}
 

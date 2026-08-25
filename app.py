@@ -1,59 +1,53 @@
+import os
+import copy
+import logging
+import importlib
 import streamlit as st
 import folium
 from streamlit_folium import st_folium
 import streamlit.components.v1 as components
+
 from config import settings
 from main import fetch_global_alerts, fetch_local_alerts
-import sys
-import importlib
+
 import services.location_service
 importlib.reload(services.location_service)
 from services.location_service import LocationService
+
 import services.ui_utils
 importlib.reload(services.ui_utils)
-from services.ui_utils import generate_card_html, generate_mini_popup_html, get_zoom_for_radius, format_expander_title, inject_global_clipboard_script, get_category_marker_icon, infer_category_from_brand
+from services.ui_utils import (
+    generate_card_html,
+    generate_mini_popup_html,
+    get_zoom_for_radius,
+    format_expander_title,
+    inject_global_clipboard_script,
+    get_category_marker_icon,
+    infer_category_from_brand
+)
 from services.logger_utils import setup_logger
-import copy
-import logging
-import os
 
-# Declare custom Kakao search component (Pure Frontend Autocomplete)
+logger = setup_logger("app")
+
+# 커스텀 컴포넌트 선언 (Pure Frontend Search & Device Location)
 COMPONENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui_components", "kakao_search")
 kakao_search = components.declare_component("kakao_search", path=COMPONENT_DIR)
 
 LOC_COMPONENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui_components", "device_location")
 device_location = components.declare_component("device_location", path=LOC_COMPONENT_DIR)
 
-from services.logger_utils import setup_logger
-logger = setup_logger("app")
-
 st.set_page_config(page_title="Info Waves", layout="wide", page_icon="map_with_pin_icon-512x512.png")
 
+# 기본 Streamlit 헤더 및 푸터 정리
 hide_default_ui = """
 <style>
-    /* 1. 상단 헤더 (Deploy 버튼, 햄버거 메뉴 모두 포함) 완전 삭제 */
-    [data-testid="stHeader"] {
-        display: none !important;
-    }
-    
-    /* 2. 하단 Streamlit 기본 footer (Made with Streamlit) 및 햄버거 메뉴 삭제 */
-    footer {
-        visibility: hidden !important;
-        display: none !important;
-    }
-    #MainMenu {
-        visibility: hidden !important;
-        display: none !important;
-    }
-    
-    /* 3. 헤더가 지워진 후 상단에 붕 뜨는 여백 깔끔하게 올리기 */
-    div.block-container {
-        padding-top: 1rem !important;
-    }
+    [data-testid="stHeader"] { display: none !important; }
+    footer { visibility: hidden !important; display: none !important; }
+    #MainMenu { visibility: hidden !important; display: none !important; }
+    div.block-container { padding-top: 1rem !important; }
 </style>
 """
 st.markdown(hide_default_ui, unsafe_allow_html=True)
-
 inject_global_clipboard_script()
 
 st.markdown("""
@@ -62,7 +56,6 @@ st.markdown("""
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Info Waves">
 """, unsafe_allow_html=True)
-
 
 theme_css = """
     :root, :root[data-theme="dark"] {
@@ -106,34 +99,16 @@ theme_css = """
 st.markdown(f"""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800&display=swap');
-    
     {theme_css}
     
-    * {{
-        font-family: 'Pretendard', -apple-system, sans-serif !important;
-    }}
-    
+    * {{ font-family: 'Pretendard', -apple-system, sans-serif !important; }}
     [data-testid="stAppViewContainer"] {{ background-color: var(--bg-main) !important; color: var(--text-main) !important; transition: background-color 0.3s; }}
+    p, span, h1, h2, h3, h4, h5, h6, label {{ color: var(--text-main); }}
     
-    /* Softly apply text color to common tags, letting Streamlit widgets override */
-    p, span, h1, h2, h3, h4, h5, h6, label {{ 
-        color: var(--text-main); 
-    }}
-    
-    /* Invert tooltip colors to ensure readability on both themes */
-    div[data-baseweb="tooltip"] {{
-        background-color: var(--text-main) !important;
-    }}
-    div[data-baseweb="tooltip"] span, div[data-baseweb="tooltip"] div, div[data-baseweb="tooltip"] p {{
-        color: var(--bg-main) !important;
-    }}
-    
-    /* Completely hide Streamlit default running status widget text */
-    [data-testid="stStatusWidget"] {{
-        display: none !important;
-    }}
+    div[data-baseweb="tooltip"] {{ background-color: var(--text-main) !important; }}
+    div[data-baseweb="tooltip"] span, div[data-baseweb="tooltip"] div, div[data-baseweb="tooltip"] p {{ color: var(--bg-main) !important; }}
+    [data-testid="stStatusWidget"] {{ display: none !important; }}
 
-    /* Custom Glassmorphism Dimmed Spinner Overlay (Simple is the Best: Modern Minimal Ring) */
     [data-testid="stSpinner"] {{
         position: fixed !important;
         top: 0 !important;
@@ -161,53 +136,23 @@ st.markdown(f"""
         100% {{ transform: rotate(360deg); }}
     }}
     
-    /* Fix for Placeholders */
-    ::placeholder {{
-        color: var(--text-muted) !important;
-        opacity: 1 !important;
-    }}
+    ::placeholder {{ color: var(--text-muted) !important; opacity: 1 !important; }}
+    div[data-testid="InputInstructions"] {{ display: none !important; }}
+    div[data-testid="stSlider"] div[data-baseweb="slider"], div[data-testid="stSlider"] div[data-baseweb="slider"] > div {{ padding-top: 2px !important; }}
     
-    /* Hide Streamlit's 'Press Enter to apply' text */
-    div[data-testid="InputInstructions"] {{
-        display: none !important;
-    }}
+    div[data-testid="element-container"]:has(iframe) {{ width: 100% !important; }}
+    div[data-testid="element-container"]:has(iframe) > div {{ width: 100% !important; }}
+    iframe[title="streamlit_folium.st_folium"] {{ width: 100% !important; }}
     
-    /* User specified padding override for the radius slider */
-    div[data-testid="stSlider"] div[data-baseweb="slider"], 
-    div[data-testid="stSlider"] div[data-baseweb="slider"] > div {{
-        padding-top: 2px !important;
-    }}
-    
-    /* Force ONLY the map's direct container and iframe to take full 100% width of the column */
-    div[data-testid="element-container"]:has(iframe) {{
-        width: 100% !important;
-    }}
-    div[data-testid="element-container"]:has(iframe) > div {{
-        width: 100% !important;
-    }}
-    iframe[title="streamlit_folium.st_folium"] {{
-        width: 100% !important;
-    }}
-    
-    /* Parent column absolute anchoring */
-    div[data-testid="column"]:first-child {{
-        position: relative !important;
-        padding-top: 0 !important;
-    }}
-    
-    /* Rotate details arrow when open */
-    details.branches-details[open] summary .dropdown-arrow {{
-        transform: rotate(225deg) !important;
-    }}
+    div[data-testid="column"]:first-child {{ position: relative !important; padding-top: 0 !important; }}
+    details.branches-details[open] summary .dropdown-arrow {{ transform: rotate(225deg) !important; }}
 
-    /* Prevent Streamlit rerun dimming/flicker */
     div[data-testid="stAppViewContainer"] div[data-testid="stVerticalBlock"],
     div[data-testid="stAppViewContainer"] div[data-testid="element-container"] {{
         opacity: 1 !important;
         transition: none !important;
     }}
 
-    /* 1. KakaoMap Clone: Top Search Bar */
     .kmap-search-anchor {{ display: none; }}
     div[data-testid="element-container"]:has(.kmap-search-anchor) {{
         display: none !important;
@@ -236,7 +181,6 @@ st.markdown(f"""
     div[data-testid="element-container"]:has(.kmap-search-anchor) + div[data-testid="element-container"] [data-testid="stCustomComponentV1"] {{
         width: 100% !important;
         background: transparent !important;
-        background-color: transparent !important;
         border: none !important;
         box-shadow: none !important;
     }}
@@ -247,15 +191,10 @@ st.markdown(f"""
         border: none !important;
         outline: none !important;
         background: transparent !important;
-        background-color: transparent !important;
         box-shadow: none !important;
     }}
     
-    /* Streamlit Toast Notification Elevation & Mobile Centering */
-    [data-testid="stToastContainer"] {{
-        z-index: 999999 !important;
-        position: fixed !important;
-    }}
+    [data-testid="stToastContainer"] {{ z-index: 999999 !important; position: fixed !important; }}
     
     @media (max-width: 480px) {{
         div[data-testid="element-container"]:has(.kmap-search-anchor) + div[data-testid="element-container"] {{
@@ -284,32 +223,12 @@ st.markdown(f"""
         }}
     }}
     
-    /* 2. Floating Radius Controller */
-    .kmap-ctrl-anchor {{ display: none; }}
-    div[data-testid="stVerticalBlock"]:has(.kmap-ctrl-anchor) {{
-        position: absolute !important;
-        bottom: 30px !important;
-        right: 20px !important;
-        z-index: 999 !important;
-        background: var(--ctrl-bg, rgba(30, 41, 59, 0.9)) !important;
-        backdrop-filter: blur(12px) !important;
-        padding: 12px 16px 8px 16px !important;
-        border-radius: 16px !important;
-        border: 1px solid var(--ctrl-border, rgba(255, 255, 255, 0.08)) !important;
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3) !important;
-        width: 220px !important;
-    }}
-    
-    /* Unify map mouse cursor everywhere (no switching between grab hand and pointing finger) */
     .leaflet-container, .leaflet-grab, .leaflet-interactive, .leaflet-marker-icon {{
         cursor: pointer !important;
     }}
 
-    /* 2. KakaoMap Clone: Floating Radius Control (Horizontal Panel) */
     .kmap-radius-anchor {{ display: none; }}
-    div[data-testid="element-container"]:has(.kmap-radius-anchor) {{
-        display: none !important;
-    }}
+    div[data-testid="element-container"]:has(.kmap-radius-anchor) {{ display: none !important; }}
     
     div[data-testid="element-container"]:has(div[data-testid="stSlider"]) {{
         position: absolute !important;
@@ -332,38 +251,25 @@ st.markdown(f"""
         align-items: center !important;
         opacity: 1 !important;
     }}
-    
     div[data-testid="element-container"]:has(div[data-testid="stSlider"]) div[data-testid="stSlider"] {{
         width: 100% !important;
         margin-top: 24px !important;
     }}
-    
     div[data-testid="element-container"]:has(div[data-testid="stSlider"]) [data-testid="stWidgetLabel"] {{
         display: none !important;
     }}
-    
-    div[data-testid="element-container"]:has(div[data-testid="stSlider"]) * {{
-        color: white !important;
-    }}
-    
+    div[data-testid="element-container"]:has(div[data-testid="stSlider"]) * {{ color: white !important; }}
     div[data-testid="element-container"]:has(div[data-testid="stSlider"]) [data-testid="stTickBar"] span {{
         font-size: 11px !important;
         font-weight: 600 !important;
     }}
     
-    /* Remove gap in the column and make it relative */
-    div[data-testid="stHorizontalBlock"] > div {{
-        gap: 0 !important;
-        position: relative !important;
-    }}
-    
-    /* Remove padding/margin from iframe element-container */
+    div[data-testid="stHorizontalBlock"] > div {{ gap: 0 !important; position: relative !important; }}
     div[data-testid="column"]:has(iframe) > div[data-testid="element-container"]:has(iframe) {{
         margin-bottom: 0 !important;
         padding-bottom: 0 !important;
     }}
     
-    /* Fix iframe itself to be exactly 100% width and correct height */
     iframe[title="streamlit_folium.st_folium"] {{
         width: 100% !important;
         height: 550px !important;
@@ -373,7 +279,6 @@ st.markdown(f"""
         display: block !important;
     }}
     
-    /* 3. Button attached directly below the map */
     .kmap-btn-anchor {{ display: none; }}
     div[data-testid="stVerticalBlock"]:has(.kmap-btn-anchor):not(:has(iframe[title="streamlit_folium.st_folium"])) {{
         margin-top: 0 !important;
@@ -391,21 +296,11 @@ st.markdown(f"""
         width: 100% !important;
         font-size: 15px !important;
     }}
-    
-    /* Ensure primary buttons keep their white text */
-    button[kind="primary"] p, button[kind="primary"] span {{
-        color: white !important;
-    }}
-    
-    /* Move Theme Toggle Button to Far Right */
-    [data-testid="column"]:last-of-type .stButton {{
-        display: flex;
-        justify-content: flex-end;
-    }}
+    button[kind="primary"] p, button[kind="primary"] span {{ color: white !important; }}
+    [data-testid="column"]:last-of-type .stButton {{ display: flex; justify-content: flex-end; }}
     
     .reportview-container .main .block-container {{ padding-top: 1rem; max-width: 1200px; }}
     
-    /* Hero Section */
     .hero-container {{
         text-align: center;
         padding: 20px 20px 40px;
@@ -429,20 +324,7 @@ st.markdown(f"""
         margin: 0 auto;
         line-height: 1.6;
     }}
-    
-    /* Premium Panel (Control Panel) */
-    .premium-panel {{
-        background: var(--bg-panel);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        border: 1px solid var(--border-color);
-        border-radius: 20px;
-        padding: 24px;
-        margin-bottom: 24px;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.04);
-    }}
 
-    /* Button Modernization */
     .stButton>button {{
         border-radius: 12px !important;
         font-weight: 600 !important;
@@ -458,18 +340,14 @@ st.markdown(f"""
         filter: brightness(1.1);
     }}
     
-    /* Theme Toggle Button specific */
     button[kind="secondary"] {{
         background: var(--bg-subtle) !important;
         color: var(--text-main) !important;
         border: 1px solid var(--border-color) !important;
         box-shadow: none !important;
     }}
-    button[kind="secondary"]:hover {{
-        background: var(--hover-bg) !important;
-    }}
+    button[kind="secondary"]:hover {{ background: var(--hover-bg) !important; }}
     
-    /* Streamlit Expander (전국구 핫딜 카테고리 영역) Styling & Spacing */
     [data-testid="stExpander"] {{
         background-color: transparent !important;
         border: none !important;
@@ -478,7 +356,6 @@ st.markdown(f"""
         box-shadow: none !important;
     }}
     
-    /* Category Expander Main Container with Restored Border Line & 15px Padding */
     details.eqpbllx4,
     details.st-emotion-cache-13na8ym,
     [data-testid="stExpander"] > details,
@@ -503,61 +380,26 @@ st.markdown(f"""
         background-color: transparent !important;
     }}
 
-    [data-testid="stExpander"] summary:focus,
-    [data-testid="stExpander"] summary:focus-visible,
-    [data-testid="stExpander"] summary:hover,
-    [data-testid="stExpander"] summary:active {{
-        border: none !important;
-        outline: none !important;
-        box-shadow: none !important;
-        background-color: transparent !important;
-    }}
-
     [data-testid="stExpander"] [data-testid="stExpanderDetails"] {{
         padding: 15px 4px 12px 4px !important;
         border: none !important;
     }}
     
-    /* Toggle Icon & SVG Border / Outline Transparency Rules */
     svg[data-testid="stExpanderToggleIcon"],
     [data-testid="stExpanderToggleIcon"],
-    [data-testid="stExpanderIcon"],
-    .eyeqlp51,
-    .ex0cdmw0,
-    .st-emotion-cache-1pbsqtx,
-    svg.eyeqlp51,
-    svg.ex0cdmw0,
-    svg.st-emotion-cache-1pbsqtx,
-    [data-testid="stExpander"] summary svg,
-    [data-testid="stExpander"] summary [data-testid="stExpanderToggleIcon"] {{
+    [data-testid="stExpanderIcon"] {{
         border: none !important;
-        border-color: transparent !important;
         outline: none !important;
-        box-shadow: none !important;
         background: transparent !important;
-        background-color: transparent !important;
-        stroke: none !important;
     }}
-
-    /* Remove stroke from SVG bounding box path to eliminate the square box outline around the arrow icon */
     [data-testid="stExpander"] summary svg path[fill="none"],
-    svg[data-testid="stExpanderToggleIcon"] path[fill="none"] {{
-        stroke: none !important;
-        border: none !important;
-    }}
-
-    /* Ensure Streamlit Expander Toggle Icon / Arrow SVG color & 100% visibility */
-    [data-testid="stExpander"] summary svg,
-    [data-testid="stExpander"] [data-testid="stExpanderToggleIcon"],
-    [data-testid="stExpander"] summary [data-testid="stExpanderToggleIcon"] svg,
-    [data-testid="stExpander"] details summary svg {{
+    svg[data-testid="stExpanderToggleIcon"] path[fill="none"] {{ stroke: none !important; }}
+    [data-testid="stExpander"] summary svg {{
         fill: var(--text-main) !important;
         color: var(--text-main) !important;
         opacity: 1 !important;
-        visibility: visible !important;
     }}
     
-    /* Info Card Styles */
     .info-card {{
         background: var(--bg-panel);
         backdrop-filter: blur(12px);
@@ -597,21 +439,9 @@ st.markdown(f"""
         padding: 4px;
         box-shadow: 0 2px 6px rgba(0,0,0,0.05);
     }}
-    .info-card-brand {{
-        font-weight: 700;
-        font-size: 1.2rem;
-        color: var(--text-main);
-    }}
-    .info-card-title {{
-        font-size: 1.05rem;
-        color: var(--text-main);
-        line-height: 1.6;
-        font-weight: 500;
-        opacity: 0.9;
-    }}
-    .info-card-branches {{
-        padding: 0 20px 16px;
-    }}
+    .info-card-brand {{ font-weight: 700; font-size: 1.2rem; color: var(--text-main); }}
+    .info-card-title {{ font-size: 1.05rem; color: var(--text-main); line-height: 1.6; font-weight: 500; opacity: 0.9; }}
+    .info-card-branches {{ padding: 0 20px 16px; }}
     details.branches-details {{
         margin-top: 10px;
         background: var(--bg-subtle);
@@ -647,81 +477,32 @@ st.markdown(f"""
         transition: background 0.2s;
         list-style: none;
     }}
-    .branch-item > summary::-webkit-details-marker {{
-        display: none;
-    }}
-    .branch-item:hover {{
-        background: var(--hover-bg);
-    }}
-    .branch-name {{
-        font-weight: 600;
-        color: var(--text-main);
-    }}
+    .branch-item > summary::-webkit-details-marker {{ display: none; }}
+    .branch-item:hover {{ background: var(--hover-bg); }}
+    .branch-name {{ font-weight: 600; color: var(--text-main); }}
     
     @media (max-width: 768px) {{
         .hero-title {{ font-size: 2.2rem; }}
         .hero-subtitle {{ font-size: 0.95rem; }}
-        .premium-panel {{ padding: 16px; }}
-        #custom-theme-toggle {{
-            width: 44px !important;
-            height: 44px !important;
-            min-width: 44px !important;
-            max-width: 44px !important;
-        }}
-        
-        /* Tighten gap between map search button and benefits list on mobile */
-        div[data-testid="stHorizontalBlock"]:has(iframe[title="streamlit_folium.st_folium"]) {{
-            gap: 12px !important;
-        }}
-        
-        div[data-testid="column"]:has(iframe[title="streamlit_folium.st_folium"]) {{
-            margin-bottom: 0 !important;
-            padding-bottom: 0 !important;
-        }}
-        
-        /* Zero out height & margins of hidden anchor elements ONLY (not the slider itself) */
+        #custom-theme-toggle {{ width: 44px !important; height: 44px !important; min-width: 44px !important; max-width: 44px !important; }}
+        div[data-testid="stHorizontalBlock"]:has(iframe[title="streamlit_folium.st_folium"]) {{ gap: 12px !important; }}
+        div[data-testid="column"]:has(iframe[title="streamlit_folium.st_folium"]) {{ margin-bottom: 0 !important; padding-bottom: 0 !important; }}
         div[data-testid="element-container"]:has(.kmap-search-anchor),
         div[data-testid="element-container"]:has(.kmap-radius-anchor) {{
-            margin: 0 !important;
-            padding: 0 !important;
-            height: 0 !important;
-            min-height: 0 !important;
-            max-height: 0 !important;
+            margin: 0 !important; padding: 0 !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important;
         }}
-        
-        /* Ensure radius slider box remains visible & properly positioned INSIDE map boundary on mobile */
         div[data-testid="element-container"]:has(.kmap-radius-anchor) + div[data-testid="element-container"] {{
-            display: flex !important;
-            height: 64px !important;
-            min-height: 64px !important;
-            bottom: 115px !important;
-            z-index: 1000 !important;
+            display: flex !important; height: 64px !important; min-height: 64px !important; bottom: 115px !important; z-index: 1000 !important;
         }}
-        
-        /* Reduce top margin of column 2 (benefits list) on stacked mobile view */
-        div[data-testid="column"]:has(h4) {{
-            margin-top: 8px !important;
-            padding-top: 0 !important;
-        }}
-        div[data-testid="column"]:has(h4) h4 {{
-            margin-top: 4px !important;
-        }}
-
-        /* Clean Textless Loading Spinner CSS */
-        div[data-testid="stSpinner"] > div > p,
-        div[data-testid="stSpinner"] span,
-        div[data-testid="stSpinner"] label {{
-            display: none !important;
-        }}
-        div[data-testid="stSpinner"] > div {{
-            margin: 10px auto !important;
-            justify-content: center !important;
-        }}
+        div[data-testid="column"]:has(h4) {{ margin-top: 8px !important; padding-top: 0 !important; }}
+        div[data-testid="column"]:has(h4) h4 {{ margin-top: 4px !important; }}
+        div[data-testid="stSpinner"] > div > p, div[data-testid="stSpinner"] span, div[data-testid="stSpinner"] label {{ display: none !important; }}
+        div[data-testid="stSpinner"] > div {{ margin: 10px auto !important; justify-content: center !important; }}
     }}
 </style>
 """, unsafe_allow_html=True)
 
-# Top Right Theme Toggle (Pure Frontend - ZERO Map Refresh)
+# 상단 우측 다크/라이트 테마 토글 버튼
 col_spacer, col_theme = st.columns([12, 1])
 with col_theme:
     st.html("""
@@ -730,7 +511,7 @@ with col_theme:
     </div>
     """)
 
-# Hero Section
+# 히어로 헤더 섹션
 st.markdown("""
 <div class="hero-container">
     <div class="hero-title">Info Waves</div>
@@ -749,6 +530,7 @@ def get_global_data():
 
 with st.spinner(""):
     global_results = get_global_data()
+
 location_service = LocationService()
 auto_lat, auto_lon = location_service.get_current_location()
 
@@ -764,7 +546,7 @@ if "data_view" not in st.session_state:
 if "map_click_disabled" not in st.session_state:
     st.session_state["map_click_disabled"] = False
 
-# HTML5 Geolocation: Automatically request current mobile/desktop device location ONLY ONCE on app load
+# HTML5 Geolocation 장치 위치 1회 초기화
 if not st.session_state.get("_device_loc_initialized"):
     loc_event = device_location(key="device_geolocation")
     if loc_event and loc_event.get("status") == "success":
@@ -775,7 +557,6 @@ if not st.session_state.get("_device_loc_initialized"):
         st.session_state["map_lon"] = dev_lon
         st.session_state["map_key_id"] += 1
         logger.info(f"📍 Device Real Location Initialized: {dev_lat}, {dev_lon}")
-#        st.rerun()
 
 def handle_search():
     sq = st.session_state.get("kmap_search", "")
@@ -788,7 +569,6 @@ def handle_search():
             st.session_state["data_view"] = "내 주변 맞춤 혜택"
             st.session_state["map_click_disabled"] = False
             st.session_state.pop("_search_error", None)
-            # Require pressing the '탐색' button to load benefits list for searched location
             st.session_state.pop("local_results", None)
             st.rerun()
         else:
@@ -797,7 +577,7 @@ def handle_search():
             st.toast(err_msg, icon="❌")
             st.rerun()
 
-# --- Top Navigation ---
+# 상단 뷰 전환 네비게이션
 col_menu1, col_menu2 = st.columns(2)
 curr_view = st.session_state.get("data_view", "내 주변 맞춤 혜택")
 
@@ -819,7 +599,6 @@ if st.session_state.get("_search_error"):
     st.warning(st.session_state["_search_error"], icon="⚠️")
     st.session_state.pop("_search_error", None)
 
-# --- Ensure coordinates & radius are globally synchronized ---
 lat_input = st.session_state["map_lat"]
 lon_input = st.session_state["map_lon"]
 radius_input = st.session_state.get("radius_val", 3.0)
@@ -830,31 +609,27 @@ current_loc_key = (
     round(float(radius_input), 2)
 )
 
-# Synchronize local_results: pop results if current coordinates/radius key has changed without searching
 if st.session_state.get("_last_searched_key") != current_loc_key:
     st.session_state.pop("local_results", None)
 
-# --- Main Layout ---
+# 메인 뷰 분기
 if curr_view == "내 주변 맞춤 혜택":
     col_map, col_data = st.columns([1, 1], gap="medium")
 
     with col_map:
-        # 1. Base Map Rendering
         radius_km_val = st.session_state.get("radius_val", 3.0)
         map_key = f"loc_map_main_{st.session_state['map_key_id']}"
         
-        # ALWAYS build a fresh map to prevent any st_folium dynamic update crashes.
+        # Folium 맵 인스턴스 빌드
         m = folium.Map(
             location=[lat_input, lon_input],
             zoom_start=13,
             control_scale=True,
             **{"doubleClickZoom": False}
         )
-        
-        # Add FontAwesome 4.7.0 stylesheet CDN for crisp marker icon rendering
         m.get_root().html.add_child(folium.Element('<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">'))
         
-        # Add basic elements directly to the map
+        # 기준 좌표 마커 및 반경 원 표시
         folium.CircleMarker(
             location=[lat_input, lon_input],
             radius=8,
@@ -877,14 +652,17 @@ if curr_view == "내 주변 맞춤 혜택":
             interactive=False
         ).add_to(m)
         
+        # 주변 혜택 매장 마커 렌더링
         if "local_results" in st.session_state:
             local_results = st.session_state["local_results"]
             for category, items in local_results.items():
-                if not items or category == "내 주변 매장 혜택": continue
+                if not items or category == "내 주변 매장 혜택":
+                    continue
                 grouped_items = {}
                 for item in items:
                     key = (item.get("brand", "알 수 없음"), item.get("title", ""), item.get("details", ""))
-                    if key not in grouped_items: grouped_items[key] = []
+                    if key not in grouped_items:
+                        grouped_items[key] = []
                     grouped_items[key].append(item)
                 
                 for (brand, title, link), branch_items in grouped_items.items():
@@ -893,7 +671,7 @@ if curr_view == "내 주변 맞춤 혜택":
                         b_lon = branch.get("lon")
                         if b_lat and b_lon:
                             popup_html = generate_mini_popup_html(brand, title, link, branch)
-                            popup = folium.Popup(folium.Html(popup_html, script=True), max_width=320)
+                            popup = folium.Popup(folium.Html(popup_html, script=False), max_width=320)
                             icon_style = get_category_marker_icon(brand, branch.get("orig_category") or category)
                             folium.Marker(
                                 location=[b_lat, b_lon],
@@ -907,13 +685,10 @@ if curr_view == "내 주변 맞춤 혜택":
                                 )
                             ).add_to(m)
 
-        # 1. KakaoMap Clone: Top Search Bar (Floated over top of map)
+        # 지도 상단 카카오 자동완성 검색창
         with st.container():
             st.markdown('<div class="kmap-search-anchor"></div>', unsafe_allow_html=True)
-            
-            search_event = kakao_search(
-                key="kmap_searchbox"
-            )
+            search_event = kakao_search(key="kmap_searchbox")
             
             if search_event:
                 action = search_event.get("action")
@@ -940,7 +715,7 @@ if curr_view == "내 주변 맞춤 혜택":
                         st.session_state.pop("local_results", None)
                         st.rerun()
 
-        # 2. Folium Map rendering
+        # Folium 맵 컴포넌트 렌더링
         try:
             map_data = st_folium(
                 m, 
@@ -969,7 +744,7 @@ if curr_view == "내 주변 맞춤 혜택":
                     st.session_state.pop("local_results", None)
                     st.rerun()
 
-        # 3. Search Button directly attached BELOW the map (not floated)
+        # 하단 탐색 실행 버튼
         st.markdown("<div style='margin-top: 5px;'></div>", unsafe_allow_html=True)
         if st.button("🔍 탐색", use_container_width=True, type="primary"):
             c_lat, c_lon = st.session_state["map_lat"], st.session_state["map_lon"]
@@ -982,6 +757,7 @@ if curr_view == "내 주변 맞춤 혜택":
                     st.session_state["_last_searched_key"] = searched_key
                     st.session_state["local_results"] = fetch_local_alerts(c_lat, c_lon, global_results, radius_km_val, _cache_ver=2)
                     st.session_state["_local_results_ver"] = st.session_state.get("_local_results_ver", 0) + 1
+                    st.session_state["map_key_id"] += 1  # 지도 컴포넌트 완전 리마운트로 흰 화면 충돌 방지
                 except Exception as e:
                     st.error(f"주변 혜택 매핑 실패: {e}")
                 
@@ -990,7 +766,7 @@ if curr_view == "내 주변 맞춤 혜택":
             st.session_state["data_view"] = "내 주변 맞춤 혜택"
             st.rerun()
 
-        # 3. KakaoMap Clone: Right Floating Radius Control
+        # 반경 조절 플로팅 슬라이더
         with st.container():
             st.markdown('<div class="kmap-radius-anchor"></div>', unsafe_allow_html=True)
             
@@ -1015,13 +791,15 @@ if curr_view == "내 주변 맞춤 혜택":
             local_results = st.session_state["local_results"]
             has_local = False
             for cat, items in local_results.items():
-                if not items or cat == "내 주변 매장 혜택": continue
+                if not items or cat == "내 주변 매장 혜택":
+                    continue
                 has_local = True
                 
                 grouped_items = {}
                 for item in items:
                     key = (item.get("brand", "알 수 없음"), item.get("title", ""), item.get("details", ""))
-                    if key not in grouped_items: grouped_items[key] = []
+                    if key not in grouped_items:
+                        grouped_items[key] = []
                     grouped_items[key].append(item)
                     
                 is_expanded = False
@@ -1040,7 +818,8 @@ else:
         st.info("현재 수집된 전국구 정보가 없습니다.")
     else:
         for category, items in global_results.items():
-            if not items or any(k in category for k in ["거지맵", "커뮤니티", "루리웹", "에펨"]): continue
+            if not items or any(k in category for k in ["거지맵", "커뮤니티", "루리웹", "에펨"]):
+                continue
             is_expanded_g = True
             with st.expander(format_expander_title(category, len(items)), expanded=is_expanded_g):
                 col1, col2, col3 = st.columns(3)
