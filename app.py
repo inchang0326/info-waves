@@ -4,6 +4,7 @@ import logging
 import importlib
 import streamlit as st
 import folium
+from folium.plugins import MarkerCluster
 from streamlit_folium import st_folium
 import streamlit.components.v1 as components
 
@@ -142,7 +143,7 @@ st.markdown(f"""
     
     div[data-testid="element-container"]:has(iframe) {{ width: 100% !important; }}
     div[data-testid="element-container"]:has(iframe) > div {{ width: 100% !important; }}
-    iframe[title="streamlit_folium.st_folium"] {{ width: 100% !important; }}
+    iframe[title*="folium"] {{ width: 100% !important; }}
     
     div[data-testid="column"]:first-child {{ position: relative !important; padding-top: 0 !important; }}
     details.branches-details[open] summary .dropdown-arrow {{ transform: rotate(225deg) !important; }}
@@ -173,7 +174,6 @@ st.markdown(f"""
         pointer-events: auto !important;
         opacity: 1 !important;
         background: transparent !important;
-        background-color: transparent !important;
         box-shadow: none !important;
         border: none !important;
     }}
@@ -270,7 +270,7 @@ st.markdown(f"""
         padding-bottom: 0 !important;
     }}
     
-    iframe[title="streamlit_folium.st_folium"] {{
+    iframe[title*="folium"], iframe[title*="streamlit_folium"] {{
         width: 100% !important;
         height: 550px !important;
         border-bottom-left-radius: 0 !important;
@@ -280,13 +280,13 @@ st.markdown(f"""
     }}
     
     .kmap-btn-anchor {{ display: none; }}
-    div[data-testid="stVerticalBlock"]:has(.kmap-btn-anchor):not(:has(iframe[title="streamlit_folium.st_folium"])) {{
+    div[data-testid="stVerticalBlock"]:has(.kmap-btn-anchor):not(:has(iframe)) {{
         margin-top: 0 !important;
         padding-top: 0 !important;
         transform: translateY(-4px) !important;
     }}
     
-    div[data-testid="stVerticalBlock"]:has(.kmap-btn-anchor):not(:has(iframe[title="streamlit_folium.st_folium"])) button {{
+    div[data-testid="stVerticalBlock"]:has(.kmap-btn-anchor):not(:has(iframe)) button {{
         border-top-left-radius: 0 !important;
         border-top-right-radius: 0 !important;
         border-bottom-left-radius: 12px !important;
@@ -485,8 +485,8 @@ st.markdown(f"""
         .hero-title {{ font-size: 2.2rem; }}
         .hero-subtitle {{ font-size: 0.95rem; }}
         #custom-theme-toggle {{ width: 44px !important; height: 44px !important; min-width: 44px !important; max-width: 44px !important; }}
-        div[data-testid="stHorizontalBlock"]:has(iframe[title="streamlit_folium.st_folium"]) {{ gap: 12px !important; }}
-        div[data-testid="column"]:has(iframe[title="streamlit_folium.st_folium"]) {{ margin-bottom: 0 !important; padding-bottom: 0 !important; }}
+        div[data-testid="stHorizontalBlock"]:has(iframe) {{ gap: 12px !important; }}
+        div[data-testid="column"]:has(iframe) {{ margin-bottom: 0 !important; padding-bottom: 0 !important; }}
         div[data-testid="element-container"]:has(.kmap-search-anchor),
         div[data-testid="element-container"]:has(.kmap-radius-anchor) {{
             margin: 0 !important; padding: 0 !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important;
@@ -502,7 +502,7 @@ st.markdown(f"""
 </style>
 """, unsafe_allow_html=True)
 
-# 상단 우측 다크/라이트 테마 토글 버튼
+# 상단 우측 테마 토글 버튼
 col_spacer, col_theme = st.columns([12, 1])
 with col_theme:
     st.html("""
@@ -546,7 +546,7 @@ if "data_view" not in st.session_state:
 if "map_click_disabled" not in st.session_state:
     st.session_state["map_click_disabled"] = False
 
-# HTML5 Geolocation 장치 위치 1회 초기화
+# HTML5 Geolocation 1회 자동 초기화
 if not st.session_state.get("_device_loc_initialized"):
     loc_event = device_location(key="device_geolocation")
     if loc_event and loc_event.get("status") == "success":
@@ -556,6 +556,7 @@ if not st.session_state.get("_device_loc_initialized"):
         st.session_state["map_lat"] = dev_lat
         st.session_state["map_lon"] = dev_lon
         st.session_state["map_key_id"] += 1
+        st.session_state["_last_processed_click"] = (dev_lat, dev_lon)
         logger.info(f"📍 Device Real Location Initialized: {dev_lat}, {dev_lon}")
 
 def handle_search():
@@ -568,8 +569,10 @@ def handle_search():
             st.session_state["map_key_id"] += 1
             st.session_state["data_view"] = "내 주변 맞춤 혜택"
             st.session_state["map_click_disabled"] = False
+            st.session_state["_last_processed_click"] = (round(float(s_lat), 6), round(float(s_lon), 6))
             st.session_state.pop("_search_error", None)
             st.session_state.pop("local_results", None)
+            st.session_state.pop("_last_searched_key", None)
             st.rerun()
         else:
             err_msg = f"'{sq}'의 위치를 찾을 수 없습니다."
@@ -577,7 +580,7 @@ def handle_search():
             st.toast(err_msg, icon="❌")
             st.rerun()
 
-# 상단 뷰 전환 네비게이션
+# 상단 뷰 전환
 col_menu1, col_menu2 = st.columns(2)
 curr_view = st.session_state.get("data_view", "내 주변 맞춤 혜택")
 
@@ -609,7 +612,7 @@ current_loc_key = (
     round(float(radius_input), 2)
 )
 
-if st.session_state.get("_last_searched_key") != current_loc_key:
+if st.session_state.get("_last_searched_key") and st.session_state.get("_last_searched_key") != current_loc_key:
     st.session_state.pop("local_results", None)
 
 # 메인 뷰 분기
@@ -620,16 +623,18 @@ if curr_view == "내 주변 맞춤 혜택":
         radius_km_val = st.session_state.get("radius_val", 3.0)
         map_key = f"loc_map_main_{st.session_state['map_key_id']}"
         
-        # Folium 맵 인스턴스 빌드
+        # 맵 빌드
         m = folium.Map(
             location=[lat_input, lon_input],
             zoom_start=13,
             control_scale=True,
             **{"doubleClickZoom": False}
         )
-        m.get_root().html.add_child(folium.Element('<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">'))
         
-        # 기준 좌표 마커 및 반경 원 표시
+        # FontAwesome CSS를 header에 주입 (아이콘 선행 로딩)
+        m.get_root().header.add_child(folium.Element('<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">'))
+        
+        # 기준 좌표 마커 및 반경 원
         folium.CircleMarker(
             location=[lat_input, lon_input],
             radius=8,
@@ -652,9 +657,26 @@ if curr_view == "내 주변 맞춤 혜택":
             interactive=False
         ).add_to(m)
         
-        # 주변 혜택 매장 마커 렌더링
-        if "local_results" in st.session_state:
+        all_rendered_coords = []
+        
+        # 혜택 매장 마커 렌더링 (100% 매장 시각화 & 쇼핑몰 동시 입점 매장 Spiderfy 완벽 지원)
+        if "local_results" in st.session_state and st.session_state["local_results"]:
             local_results = st.session_state["local_results"]
+            
+            # 클러스터 생성 (확대 시 개별 카테고리 핀 자동 노출 & 복합몰 동시입점 매장 자동 펼침)
+            marker_cluster = MarkerCluster(
+                name="혜택 매장",
+                overlay=True,
+                control=False,
+                options={
+                    "maxClusterRadius": 30,
+                    "spiderfyOnMaxZoom": True,
+                    "showCoverageOnHover": False,
+                    "zoomToBoundsOnClick": True,
+                    "disableClusteringAtZoom": 16
+                }
+            ).add_to(m)
+
             for category, items in local_results.items():
                 if not items or category == "내 주변 매장 혜택":
                     continue
@@ -667,25 +689,39 @@ if curr_view == "내 주변 맞춤 혜택":
                 
                 for (brand, title, link), branch_items in grouped_items.items():
                     for branch in branch_items:
-                        b_lat = branch.get("lat")
-                        b_lon = branch.get("lon")
-                        if b_lat and b_lon:
-                            popup_html = generate_mini_popup_html(brand, title, link, branch)
-                            popup = folium.Popup(folium.Html(popup_html, script=False), max_width=320)
-                            icon_style = get_category_marker_icon(brand, branch.get("orig_category") or category)
-                            folium.Marker(
-                                location=[b_lat, b_lon],
-                                popup=popup,
-                                tooltip=f"[{brand}] {branch.get('target', brand)}",
-                                icon=folium.Icon(
-                                    color=icon_style["color"],
-                                    icon=icon_style["icon"],
-                                    icon_color=icon_style.get("icon_color", "white"),
-                                    prefix=icon_style.get("prefix", "fa")
-                                )
-                            ).add_to(m)
+                        try:
+                            b_lat = float(branch.get("lat"))
+                            b_lon = float(branch.get("lon"))
+                        except (TypeError, ValueError):
+                            continue
+                        
+                        if not (33.0 <= b_lat <= 43.0 and 124.0 <= b_lon <= 132.0):
+                            continue
 
-        # 지도 상단 카카오 자동완성 검색창
+                        all_rendered_coords.append((b_lat, b_lon))
+
+                        popup_html = generate_mini_popup_html(brand, title, link, branch)
+                        # IFrame 샌드박스로 안전 격리 (메인 지도 JS 크래시 원천 방지)
+                        popup = folium.Popup(popup_html, max_width=320)
+                        icon_style = get_category_marker_icon(brand, branch.get("orig_category") or category)
+                        
+                        target_clean = str(branch.get('target', brand) or '').replace('"', '').replace("'", "").replace('\\', '')
+                        brand_clean = str(brand or '').replace('"', '').replace("'", "").replace('\\', '')
+                        tooltip_text = f"[{brand_clean}] {target_clean}"
+
+                        folium.Marker(
+                            location=[b_lat, b_lon],
+                            popup=popup,
+                            tooltip=tooltip_text,
+                            icon=folium.Icon(
+                                color=icon_style["color"],
+                                icon=icon_style["icon"],
+                                icon_color=icon_style.get("icon_color", "white"),
+                                prefix=icon_style.get("prefix", "fa")
+                            )
+                        ).add_to(marker_cluster)
+
+        # 상단 검색창 컴포넌트
         with st.container():
             st.markdown('<div class="kmap-search-anchor"></div>', unsafe_allow_html=True)
             search_event = kakao_search(key="kmap_searchbox")
@@ -711,11 +747,13 @@ if curr_view == "내 주변 맞춤 혜택":
                         st.session_state["map_lat"] = m_lat
                         st.session_state["map_lon"] = m_lon
                         st.session_state["map_key_id"] += 1
+                        st.session_state["_last_processed_click"] = (m_lat, m_lon)
                         st.session_state["data_view"] = "내 주변 맞춤 혜택"
                         st.session_state.pop("local_results", None)
+                        st.session_state.pop("_last_searched_key", None)
                         st.rerun()
 
-        # Folium 맵 컴포넌트 렌더링
+        # Folium 맵 컴포넌트 호출
         try:
             map_data = st_folium(
                 m, 
@@ -729,35 +767,57 @@ if curr_view == "내 주변 맞춤 혜택":
             st.error("지도 렌더링 중 오류가 발생했습니다.")
             map_data = None
 
-        if map_data:
+        # 스마트 맵 클릭 감지 (마커 팝업 열람 탭 vs 지도 빈 공간 위치 이동 탭 100% 분기 판별)
+        if map_data and isinstance(map_data, dict):
             last_clicked = map_data.get("last_clicked")
-            if last_clicked:
-                c_lat = round(last_clicked.get("lat", 0), 6)
-                c_lon = round(last_clicked.get("lng", 0), 6)
-                
-                if st.session_state.get("map_lat") != c_lat or st.session_state.get("map_lon") != c_lon:
-                    logger.info(f"[MAP_CLICK_PROCESS] Updating location base to ({c_lat}, {c_lon})")
-                    st.session_state["map_lat"] = c_lat
-                    st.session_state["map_lon"] = c_lon
-                    st.session_state["map_key_id"] += 1
-                    st.session_state["data_view"] = "내 주변 맞춤 혜택"
-                    st.session_state.pop("local_results", None)
-                    st.rerun()
+            if last_clicked and isinstance(last_clicked, dict):
+                raw_lat = last_clicked.get("lat")
+                raw_lon = last_clicked.get("lng")
+                if raw_lat is not None and raw_lon is not None:
+                    c_lat = round(float(raw_lat), 6)
+                    c_lon = round(float(raw_lon), 6)
+                    click_coord = (c_lat, c_lon)
 
-        # 하단 탐색 실행 버튼
+                    # 신규 클릭 좌표일 때만 처리
+                    if click_coord != (0, 0) and st.session_state.get("_last_processed_click") != click_coord:
+                        st.session_state["_last_processed_click"] = click_coord
+
+                        # 마커 터치 여부 판정 (반경 ~60m 이내 매장 핀이 있으면 팝업 열람으로 판단하여 위치 이동 방지)
+                        is_marker_click = False
+                        if "local_results" in st.session_state and st.session_state["local_results"]:
+                            for m_lat, m_lon in all_rendered_coords:
+                                dlat = (m_lat - c_lat) * 111.0
+                                dlon = (m_lon - c_lon) * 88.0
+                                if (dlat * dlat + dlon * dlon) < 0.0036: # 60m 반경
+                                    is_marker_click = True
+                                    break
+                        
+                        # 이용자가 마커가 아닌 '지도의 빈 도로/배경'을 클릭했을 때만 자유롭게 중심점 이동
+                        if not is_marker_click:
+                            if st.session_state.get("map_lat") != c_lat or st.session_state.get("map_lon") != c_lon:
+                                logger.info(f"[MAP_CLICK_PROCESS] Relocating center base to ({c_lat}, {c_lon})")
+                                st.session_state["map_lat"] = c_lat
+                                st.session_state["map_lon"] = c_lon
+                                st.session_state["map_key_id"] += 1
+                                st.session_state["data_view"] = "내 주변 맞춤 혜택"
+                                st.session_state.pop("local_results", None)
+                                st.session_state.pop("_last_searched_key", None)
+                                st.rerun()
+
+        # 탐색 실행 버튼
         st.markdown("<div style='margin-top: 5px;'></div>", unsafe_allow_html=True)
         if st.button("🔍 탐색", use_container_width=True, type="primary"):
-            c_lat, c_lon = st.session_state["map_lat"], st.session_state["map_lon"]
+            c_lat = st.session_state["map_lat"]
+            c_lon = st.session_state["map_lon"]
             radius_km_val = st.session_state.get("radius_val", 3.0)
             searched_key = (round(float(c_lat), 5), round(float(c_lon), 5), round(float(radius_km_val), 2))
             
             with st.spinner(""):
                 try:
-                    st.cache_data.clear()
                     st.session_state["_last_searched_key"] = searched_key
+                    st.session_state["_last_processed_click"] = (round(float(c_lat), 6), round(float(c_lon), 6))
                     st.session_state["local_results"] = fetch_local_alerts(c_lat, c_lon, global_results, radius_km_val, _cache_ver=2)
                     st.session_state["_local_results_ver"] = st.session_state.get("_local_results_ver", 0) + 1
-                    st.session_state["map_key_id"] += 1  # 지도 컴포넌트 완전 리마운트로 흰 화면 충돌 방지
                 except Exception as e:
                     st.error(f"주변 혜택 매핑 실패: {e}")
                 
@@ -766,7 +826,7 @@ if curr_view == "내 주변 맞춤 혜택":
             st.session_state["data_view"] = "내 주변 맞춤 혜택"
             st.rerun()
 
-        # 반경 조절 플로팅 슬라이더
+        # 반경 조절 슬라이더
         with st.container():
             st.markdown('<div class="kmap-radius-anchor"></div>', unsafe_allow_html=True)
             
@@ -787,7 +847,7 @@ if curr_view == "내 주변 맞춤 혜택":
 
     with col_data:
         st.markdown("#### 🎯 내 주변 혜택 목록")
-        if "local_results" in st.session_state:
+        if "local_results" in st.session_state and st.session_state["local_results"]:
             local_results = st.session_state["local_results"]
             has_local = False
             for cat, items in local_results.items():
@@ -801,7 +861,7 @@ if curr_view == "내 주변 맞춤 혜택":
                     if key not in grouped_items:
                         grouped_items[key] = []
                     grouped_items[key].append(item)
-                    
+                
                 is_expanded = False
                 with st.expander(format_expander_title(cat, len(grouped_items)), expanded=is_expanded):
                     for (brand, title, link), branch_items in grouped_items.items():

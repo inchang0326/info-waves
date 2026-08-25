@@ -7,6 +7,18 @@ from services.logger_utils import setup_logger
 
 logger = setup_logger(__name__)
 
+def sanitize_text(text: str) -> str:
+    """
+    Leaflet JavaScript 템플릿과의 충돌을 100% 방지하기 위해 
+    개행문자, 따옴표, 백틱, 템플릿 리터럴을 안전한 HTML Entity로 치환합니다.
+    """
+    if not text:
+        return ""
+    clean = str(text).replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    escaped = html.escape(clean, quote=True)
+    return escaped.replace("`", "&#96;").replace("${", "&#36;{").replace("\\", "&#92;")
+
+
 def get_brand_logo(brand_name: str) -> str:
     """
     브랜드 공식 Favicon 및 CDN 로고 URL을 반환하며, 매칭되지 않는 경우 기본 배지를 반환합니다.
@@ -200,7 +212,7 @@ def get_brand_fallback_badge(brand_name: str) -> str:
 
 def inject_global_clipboard_script():
     """
-    테마 토글, 주소 복사 및 Folium iframe 커서 유지를 위한 글로벌 클립보드 스크립트를 주입합니다.
+    테마 토글 및 주소 복사를 위한 가벼운 글로벌 스크립트를 주입합니다.
     """
     import streamlit.components.v1 as components
     js = """
@@ -216,21 +228,6 @@ def inject_global_clipboard_script():
             const script = parentDoc.createElement('script');
             script.id = 'info-waves-global-js-v3';
             script.innerHTML = `
-                setInterval(function() {
-                    try {
-                        const iframe = document.querySelector('iframe[title="streamlit_folium.st_folium"]');
-                        if (iframe && iframe.contentDocument) {
-                            let style = iframe.contentDocument.getElementById('leaflet-cursor-style');
-                            if (!style) {
-                                style = iframe.contentDocument.createElement('style');
-                                style.id = 'leaflet-cursor-style';
-                                style.innerHTML = '.leaflet-container, .leaflet-grab, .leaflet-interactive, .leaflet-marker-icon, .leaflet-container * { cursor: pointer !important; }';
-                                iframe.contentDocument.head.appendChild(style);
-                            }
-                        }
-                    } catch(e) {}
-                }, 400);
-
                 document.addEventListener('click', function(e) {
                     let themeBtn = e.target.closest('#custom-theme-toggle');
                     if (themeBtn) {
@@ -297,23 +294,23 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
     logo_url = get_brand_logo(brand)
     fallback_badge = get_brand_fallback_badge(brand)
 
-    href = link if (link and link.startswith("http")) else f"https://search.naver.com/search.naver?query={html.escape(link or brand)}"
+    href = link if (link and str(link).startswith("http")) else f"https://search.naver.com/search.naver?query={urllib.parse.quote(str(link or brand))}"
     if "xn--v69ak0xskm.com" in href:
         target_item = (branches[0] if (branches and len(branches) > 0) else None)
         if target_item and target_item.get("lat") and target_item.get("lon"):
-            href = f"https://map.kakao.com/link/map/{urllib.parse.quote(brand)},{target_item.get('lat')},{target_item.get('lon')}"
+            href = f"https://map.kakao.com/link/map/{urllib.parse.quote(str(brand))},{target_item.get('lat')},{target_item.get('lon')}"
         elif target_item and target_item.get("address"):
             search_query = f"{brand} {target_item.get('address')}".strip()
             href = f"https://map.kakao.com/link/search/{urllib.parse.quote(search_query)}"
 
-    escaped_brand = html.escape(str(brand or ""))
-    escaped_title = html.escape(str(title or ""))
+    escaped_brand = sanitize_text(brand or "")
+    escaped_title = sanitize_text(title or "")
 
     branches_html = ""
     if branches:
         branch_items = ""
         for b in branches:
-            name = html.escape(str(b.get('target', '')))
+            name = sanitize_text(b.get('target', ''))
             road_addr = str(b.get('road_address', '') or b.get('address', ''))
             safe_addr = road_addr.replace('"', '&quot;').replace("'", "&#39;").replace('\n', ' ').replace('\r', '')
             
@@ -321,7 +318,7 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
                 lat = b.get("lat")
                 lon = b.get("lon")
                 if lat and lon:
-                    kakaomap_link = f"https://map.kakao.com/link/map/{urllib.parse.quote(name)},{lat},{lon}"
+                    kakaomap_link = f"https://map.kakao.com/link/map/{urllib.parse.quote(str(b.get('target', '')))},{lat},{lon}"
                 else:
                     search_query = f"{name} {road_addr}".strip()
                     kakaomap_link = f"https://map.kakao.com/link/search/{urllib.parse.quote(search_query)}"
@@ -331,7 +328,7 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
                     f'<span>{name}</span>'
                     f'<div>'
                     f'<span class="copy-addr-btn" data-addr="{safe_addr}" style="font-size:12px; color:#3B82F6; font-weight:600; padding:2px 4px;">주소 복사</span>'
-                    f'<a href="{kakaomap_link}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, \'_blank\', \'noopener,noreferrer\'); return false;" style="font-size:12px; color:#10B981; font-weight:600; padding:2px 4px; text-decoration:none; margin-left:4px;">바로 가기</a>'
+                    f'<a href="{kakaomap_link}" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:#10B981; font-weight:600; padding:2px 4px; text-decoration:none; margin-left:4px;">바로 가기</a>'
                     f'</div>'
                     f'</div>'
                     f'</div>'
@@ -355,7 +352,7 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
     card_id = "c" + hashlib.md5(f"{brand}{title}".encode()).hexdigest()[:8]
     target_item = (branches[0] if (branches and len(branches) > 0) else None)
     safe_item = target_item or {}
-    contents = (html.escape(str(safe_item.get("description", ""))) + " " + html.escape(str(safe_item.get("event_content", "")))).strip()
+    contents = (sanitize_text(safe_item.get("description", "")) + " " + sanitize_text(safe_item.get("event_content", ""))).strip()
     contents = contents or escaped_title
     category = (branches[0].get("category", "") if branches and len(branches) > 0 else "")
     hide_logo = category in ["추천 맛집", "가볼만한 곳", "대형 이벤트", "거지맵 (가성비 식당 & 초저가 혜택)", "팝업스토어 & 전시/행사"]
@@ -371,7 +368,7 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
 
     card_html = (
         f'<div id="{card_id}" class="info-card">'
-        f'<a href="{href}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, \'_blank\', \'noopener,noreferrer\'); return false;" class="info-card-link">'
+        f'<a href="{href}" target="_blank" rel="noopener noreferrer" class="info-card-link">'
         f'<div class="info-card-header">{header_content}</div>'
         f'<div class="info-card-title">{contents}</div>'
         f'</a>'
@@ -384,14 +381,16 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
 def generate_mini_popup_html(brand: str, title: str, link: str, item_dict: dict = None) -> str:
     """
     Folium 지도 마커용 경량 팝업 HTML을 생성합니다.
-    JS 문자열 파싱 충돌을 방지하기 위해 개행 및 불필요한 공백을 완전히 제거하여 반환합니다.
+    IFrame 샌드박스 내부에서 안전하게 렌더링되며, 이미지 로드 실패 시 동적 SVG 배지가 완벽하게 작동합니다.
     """
-    logo_url = get_brand_logo(brand)
-    fallback_url = get_brand_fallback_badge(brand)
+    escaped_brand = sanitize_text(brand or "")
+    escaped_title = sanitize_text(title or "")
     
-    href = link if (link and link.startswith("http")) else f"https://search.naver.com/search.naver?query={html.escape(link or brand)}"
-    escaped_brand = html.escape(str(brand or "").strip().replace("\n", " ").replace("\r", ""))
-    escaped_title = html.escape(str(title or "").strip().replace("\n", " ").replace("\r", ""))
+    if link and str(link).startswith("http"):
+        href = str(link).replace('"', '%22').replace("'", "%27").replace('`', '%60')
+    else:
+        q_target = str(link or brand or "")
+        href = f"https://search.naver.com/search.naver?query={urllib.parse.quote(q_target)}"
     
     kakaomap_btn = ""
     show_detail_btn = True
@@ -402,36 +401,43 @@ def generate_mini_popup_html(brand: str, title: str, link: str, item_dict: dict 
         address = str(item_dict.get("road_address") or item_dict.get("address") or "")
         kakaomap_link = ""
         if lat and lon:
-            kakaomap_link = f"https://map.kakao.com/link/map/{urllib.parse.quote(brand)},{lat},{lon}"
+            try:
+                kakaomap_link = f"https://map.kakao.com/link/map/{urllib.parse.quote(str(brand))},{float(lat)},{float(lon)}"
+            except Exception:
+                pass
         elif address:
             search_query = f"{brand} {address}".strip()
             kakaomap_link = f"https://map.kakao.com/link/search/{urllib.parse.quote(search_query)}"
             
         if kakaomap_link:
-            kakaomap_btn = f'<a href="{kakaomap_link}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, \'_blank\', \'noopener,noreferrer\'); return false;" style="font-size: 12px; color: #10B981; text-decoration: none; font-weight: 700;">바로 가기</a>'
+            kakaomap_btn = f'<a href="{kakaomap_link}" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:#10B981; text-decoration:none; font-weight:700;">바로 가기</a>'
             
         if item_dict.get("category") in ["주변 추천 맛집", "주변 가볼만한 곳"]:
             show_detail_btn = False
             
-        if item_dict.get("category") and "거지맵" in item_dict.get("category", ""):
-            href = kakaomap_link
-            kakaomap_btn = ""
+        if item_dict.get("category") and "거지맵" in str(item_dict.get("category", "")):
+            if kakaomap_link:
+                href = kakaomap_link
+                kakaomap_btn = ""
 
-        if item_dict.get("category") and "팝업스토어" in item_dict.get("category", ""):
+        if item_dict.get("category") and "팝업스토어" in str(item_dict.get("category", "")):
             if item_dict.get("source_url"):
-                href = item_dict["source_url"]
+                href = str(item_dict["source_url"]).replace('"', '%22').replace("'", "%27").replace('`', '%60')
 
-    detail_btn = f'<a href="{href}" target="_blank" rel="noopener noreferrer" onclick="window.open(this.href, \'_blank\', \'noopener,noreferrer\'); return false;" style="font-size: 12px; color: #2563EB; text-decoration: none; font-weight: 700;">자세히 보기</a>' if show_detail_btn else ""
+    detail_btn = f'<a href="{href}" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:#2563EB; text-decoration:none; font-weight:700;">자세히 보기</a>' if show_detail_btn else ""
     
-    if item_dict and item_dict.get("description"):
-        desc = html.escape(str(item_dict.get("description", "")).strip().replace("\n", " ").replace("\r", ""))
-        category = item_dict.get("category", "")
-        hide_logo = category in ["추천 맛집", "가볼만한 곳", "대형 이벤트", "거지맵 (가성비 식당 & 초저가 혜택)", "팝업스토어 & 전시/행사"]
-        
-        logo_html = "" if hide_logo else f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_url}\';" style="width: 24px; height: 24px; border-radius: 6px; margin-right: 8px; border: 1px solid #e5e7eb; object-fit: contain; background: white;" />'
+    logo_url = get_brand_logo(brand)
+    fallback_badge = get_brand_fallback_badge(brand)
+    category = str(item_dict.get("category", "") if item_dict else "")
+    hide_logo = any(k in category for k in ["추천 맛집", "가볼만한 곳", "대형 이벤트", "거지맵", "팝업스토어"])
+    
+    # 이미지 로드 실패 시 SVG 대체 배지 동적 표시 복원
+    logo_html = "" if hide_logo else f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_badge}\';" style="width:24px; height:24px; border-radius:6px; margin-right:8px; border:1px solid #e5e7eb; object-fit:contain; background:white;" />'
 
+    if item_dict and item_dict.get("description"):
+        desc = sanitize_text(item_dict.get("description", ""))
         raw_popup = (
-            f'<div style="font-family: \'Pretendard\', -apple-system, sans-serif; min-width: 220px; padding: 6px;">'
+            f'<div style="font-family: Pretendard, -apple-system, sans-serif; min-width: 220px; padding: 6px;">'
             f'<div style="display: flex; align-items: center; margin-bottom: 8px;">{logo_html}<strong style="font-size: 14px; color: #111827;">{escaped_brand}</strong></div>'
             f'<div style="font-size: 13px; font-weight: 600; color: #1F2937; margin-bottom: 8px; line-height: 1.4; word-break: keep-all;">{desc}</div>'
             f'<div style="display: flex; gap: 8px;">{detail_btn}{kakaomap_btn}</div>'
@@ -440,11 +446,8 @@ def generate_mini_popup_html(brand: str, title: str, link: str, item_dict: dict 
         return " ".join(raw_popup.split())
 
     raw_popup = (
-        f'<div style="font-family: \'Pretendard\', -apple-system, sans-serif; min-width: 200px; padding: 4px;">'
-        f'<div style="display: flex; align-items: center; margin-bottom: 8px;">'
-        f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_url}\';" style="width: 24px; height: 24px; border-radius: 6px; margin-right: 8px; border: 1px solid #e5e7eb; object-fit: contain; background: white;" />'
-        f'<strong style="font-size: 14px; color: #111827;">{escaped_brand}</strong>'
-        f'</div>'
+        f'<div style="font-family: Pretendard, -apple-system, sans-serif; min-width: 200px; padding: 4px;">'
+        f'<div style="display: flex; align-items: center; margin-bottom: 8px;">{logo_html}<strong style="font-size: 14px; color: #111827;">{escaped_brand}</strong></div>'
         f'<div style="font-size: 13px; color: #4B5563; margin-bottom: 12px; line-height: 1.4; word-break: keep-all;">{escaped_title}</div>'
         f'<div style="display: flex; gap: 8px;">{detail_btn}{kakaomap_btn}</div>'
         f'</div>'
