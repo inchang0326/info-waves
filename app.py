@@ -682,7 +682,7 @@ if curr_view == "내 주변 맞춤 혜택":
                     continue
                 grouped_items = {}
                 for item in items:
-                    key = (item.get("brand", "알 수 없음"), item.get("title", ""), item.get("details", ""))
+                    key = (item.get("brand") or item.get("target") or "알 수 없음", item.get("title") or "", item.get("details") or "")
                     if key not in grouped_items:
                         grouped_items[key] = []
                     grouped_items[key].append(item)
@@ -701,12 +701,11 @@ if curr_view == "내 주변 맞춤 혜택":
                         all_rendered_coords.append((b_lat, b_lon))
 
                         popup_html = generate_mini_popup_html(brand, title, link, branch)
-                        # IFrame 샌드박스로 안전 격리 (메인 지도 JS 크래시 원천 방지)
                         popup = folium.Popup(popup_html, max_width=320)
                         icon_style = get_category_marker_icon(brand, branch.get("orig_category") or category)
                         
-                        target_clean = str(branch.get('target', brand) or '').replace('"', '').replace("'", "").replace('\\', '')
-                        brand_clean = str(brand or '').replace('"', '').replace("'", "").replace('\\', '')
+                        target_clean = str(branch.get('target') or brand or '').replace('"', '').replace("'", "").replace('\\', '')
+                        brand_clean = str(brand or branch.get('target') or '').replace('"', '').replace("'", "").replace('\\', '')
                         tooltip_text = f"[{brand_clean}] {target_clean}"
 
                         folium.Marker(
@@ -767,7 +766,7 @@ if curr_view == "내 주변 맞춤 혜택":
             st.error("지도 렌더링 중 오류가 발생했습니다.")
             map_data = None
 
-        # 스마트 맵 클릭 감지 (마커 팝업 열람 탭 vs 지도 빈 공간 위치 이동 탭 100% 분기 판별)
+        # 지도 빈 공간 클릭 시 중심 위치 이동 처리 (마커 클릭 열람과 완벽 분기)
         if map_data and isinstance(map_data, dict):
             last_clicked = map_data.get("last_clicked")
             if last_clicked and isinstance(last_clicked, dict):
@@ -778,21 +777,18 @@ if curr_view == "내 주변 맞춤 혜택":
                     c_lon = round(float(raw_lon), 6)
                     click_coord = (c_lat, c_lon)
 
-                    # 신규 클릭 좌표일 때만 처리
                     if click_coord != (0, 0) and st.session_state.get("_last_processed_click") != click_coord:
                         st.session_state["_last_processed_click"] = click_coord
 
-                        # 마커 터치 여부 판정 (반경 ~60m 이내 매장 핀이 있으면 팝업 열람으로 판단하여 위치 이동 방지)
                         is_marker_click = False
                         if "local_results" in st.session_state and st.session_state["local_results"]:
                             for m_lat, m_lon in all_rendered_coords:
                                 dlat = (m_lat - c_lat) * 111.0
                                 dlon = (m_lon - c_lon) * 88.0
-                                if (dlat * dlat + dlon * dlon) < 0.0036: # 60m 반경
+                                if (dlat * dlat + dlon * dlon) < 0.0036:
                                     is_marker_click = True
                                     break
                         
-                        # 이용자가 마커가 아닌 '지도의 빈 도로/배경'을 클릭했을 때만 자유롭게 중심점 이동
                         if not is_marker_click:
                             if st.session_state.get("map_lat") != c_lat or st.session_state.get("map_lon") != c_lon:
                                 logger.info(f"[MAP_CLICK_PROCESS] Relocating center base to ({c_lat}, {c_lon})")
@@ -857,7 +853,7 @@ if curr_view == "내 주변 맞춤 혜택":
                 
                 grouped_items = {}
                 for item in items:
-                    key = (item.get("brand", "알 수 없음"), item.get("title", ""), item.get("details", ""))
+                    key = (item.get("brand") or item.get("target") or "알 수 없음", item.get("title") or "", item.get("details") or "")
                     if key not in grouped_items:
                         grouped_items[key] = []
                     grouped_items[key].append(item)
@@ -885,8 +881,8 @@ else:
                 col1, col2, col3 = st.columns(3)
                 for i, item in enumerate(items[:30]):
                     col = [col1, col2, col3][i % 3]
-                    target = item.get("target", "알 수 없음")
-                    title = item.get("title", "").replace("✨ [실시간 혜택] ", "")
-                    link = item.get("source_url") or item.get("details", "")
+                    target = item.get("target") or item.get("brand") or "알 수 없음"
+                    title = str(item.get("title", "")).replace("✨ [실시간 혜택] ", "")
+                    link = item.get("source_url") or item.get("details") or ""
                     card = generate_card_html(target, title, link)
                     col.markdown(card, unsafe_allow_html=True)
