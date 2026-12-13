@@ -1,5 +1,8 @@
 import os
 import sqlite3
+import contextlib
+import threading
+from collections import OrderedDict
 import requests
 import json
 import math
@@ -132,23 +135,27 @@ def _cached_get_neighborhood(lat_round: float, lon_round: float) -> str:
     return ""
 
 class PersistentLocationCache:
-    def __init__(self, db_path: str = "data/location_cache.sqlite"):
+    def __init__(self, db_path: str = "data/location_cache.sqlite", max_mem_entries: int = 2048, ttl_hours: int = 24):
         self.db_path = db_path
-        self._mem_cache = {}
+        self._mem_cache: OrderedDict = OrderedDict()
+        self._mem_maxsize = max_mem_entries
+        self._ttl_hours = ttl_hours
+        self._lock = threading.Lock()
         try:
-            os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+            db_dir = os.path.dirname(self.db_path)
+            if db_dir:
+                os.makedirs(db_dir, exist_ok=True)
             self._init_db()
         except Exception:
             pass
 
     def _get_connection(self):
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        return conn
+        return sqlite3.connect(self.db_path, timeout=10)
 
     def _init_db(self):
         try:
-            with self._get_connection() as conn:
+            with contextlib.closing(self._get_connection()) as conn:
+                conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS location_cache (
                         cache_key TEXT PRIMARY KEY,
@@ -157,22 +164,35 @@ class PersistentLocationCache:
                     );
                 """)
                 conn.execute("DELETE FROM location_cache WHERE cache_key LIKE '여의도동:%' AND cache_key NOT LIKE '%:37.52%' AND cache_key NOT LIKE '%:37.53%';")
+                conn.execute("DELETE FROM location_cache WHERE cache_key LIKE 'v4:%';")
                 conn.commit()
         except Exception:
             pass
 
+    def _mem_put(self, cache_key: str, res: Tuple[Dict[str, str], ...]):
+        with self._lock:
+            self._mem_cache[cache_key] = res
+            self._mem_cache.move_to_end(cache_key)
+            while len(self._mem_cache) > self._mem_maxsize:
+                self._mem_cache.popitem(last=False)
+
     def get(self, cache_key: str) -> Tuple[Dict[str, str], ...]:
-        if cache_key in self._mem_cache:
-            return self._mem_cache[cache_key]
+        with self._lock:
+            if cache_key in self._mem_cache:
+                self._mem_cache.move_to_end(cache_key)
+                return self._mem_cache[cache_key]
         try:
-            with self._get_connection() as conn:
+            with contextlib.closing(self._get_connection()) as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT json_data FROM location_cache WHERE cache_key = ?", (cache_key,))
+                cursor.execute(
+                    "SELECT json_data FROM location_cache WHERE cache_key = ? AND created_at >= datetime('now', ?)",
+                    (cache_key, f"-{self._ttl_hours} hours")
+                )
                 row = cursor.fetchone()
                 if row:
                     data = json.loads(row[0])
                     res = tuple(data)
-                    self._mem_cache[cache_key] = res
+                    self._mem_put(cache_key, res)
                     return res
         except Exception:
             pass
@@ -180,11 +200,11 @@ class PersistentLocationCache:
 
     def put(self, cache_key: str, data: List[Dict[str, str]]):
         res = tuple(data)
-        self._mem_cache[cache_key] = res
+        self._mem_put(cache_key, res)
         try:
-            with self._get_connection() as conn:
+            with contextlib.closing(self._get_connection()) as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO location_cache (cache_key, json_data) VALUES (?, ?)",
+                    "INSERT OR REPLACE INTO location_cache (cache_key, json_data, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
                     (cache_key, json.dumps(data, ensure_ascii=False))
                 )
                 conn.commit()
@@ -195,7 +215,7 @@ _disk_cache = PersistentLocationCache()
 
 @functools.lru_cache(maxsize=1024)
 def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float = 0.0, lon_round: float = 0.0) -> Tuple[Dict[str, str], ...]:
-    cache_key = f"v4:{neighborhood}:{brand}:{lat_round}:{lon_round}"
+    cache_key = f"v5:{neighborhood}:{brand}:{lat_round}:{lon_round}"
     cached_res = _disk_cache.get(cache_key)
     if cached_res is not None:
         return cached_res
@@ -264,12 +284,15 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
         else:
             queries = ["AK플라자 팝업스토어"]
 
+    queries = list(dict.fromkeys(queries))
+
     headers = {
         'Referer': 'https://map.kakao.com/',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
     }
     seen = set()
     results = []
+    any_query_succeeded = False
     for q in queries:
         encoded_q = urllib.parse.quote(q)
         url1 = f"https://search.map.kakao.com/mapsearch/map.daum?callback=jQuery_&q={encoded_q}&x={lon_round}&y={lat_round}&page=1&msFlag=A&sort=0" if (lat_round and lon_round) else f"https://search.map.kakao.com/mapsearch/map.daum?callback=jQuery_&q={encoded_q}&page=1&msFlag=A&sort=0"
@@ -280,12 +303,14 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
                 text = text[text.index('(')+1:text.rindex(')')]
             try:
                 data = json.loads(text)
+                any_query_succeeded = True
             except Exception:
                 data = {}
             places = data.get('place', [])
             if not places:
                 continue
-            
+
+            page1_added = 0
             for p in places:
                 p_lat_str, p_lon_str = p.get("lat"), p.get("lon")
                 p_name = p.get("name", "")
@@ -294,7 +319,10 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
                 if brand == "GS25" and "수퍼" in p_name: continue
                 
                 if p_lat_str and p_lon_str:
-                    p_lat, p_lon = float(p_lat_str), float(p_lon_str)
+                    try:
+                        p_lat, p_lon = float(p_lat_str), float(p_lon_str)
+                    except (TypeError, ValueError):
+                        continue
                     if lat_round and lon_round:
                         d_check = _calc_dist_fast(lat_round, lon_round, p_lat, p_lon)
                         if d_check > 15.0:
@@ -310,10 +338,11 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
                             "lat": p_lat,
                             "lon": p_lon
                         })
+                        page1_added += 1
                         if len(results) >= 100: break
             
-            # If page 1 had 15 results, fetch pages 2 and 3 for full coverage
-            if len(places) >= 15 and len(results) < 100:
+            # If page 1 had 15 results AND yielded in-range matches, fetch pages 2 and 3 for full coverage
+            if len(places) >= 15 and page1_added > 0 and len(results) < 100:
                 for page in (2, 3):
                     url_p = f"https://search.map.kakao.com/mapsearch/map.daum?callback=jQuery_&q={encoded_q}&x={lon_round}&y={lat_round}&page={page}&msFlag=A&sort=0" if (lat_round and lon_round) else f"https://search.map.kakao.com/mapsearch/map.daum?callback=jQuery_&q={encoded_q}&page={page}&msFlag=A&sort=0"
                     resp_p = _session.get(url_p, headers=headers, timeout=4)
@@ -326,13 +355,17 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
                         data_p = {}
                     places_p = data_p.get('place', [])
                     if not places_p: break
+                    page_added = 0
                     for p in places_p:
                         p_lat_str, p_lon_str = p.get("lat"), p.get("lon")
                         p_name = p.get("name", "")
                         if brand == "이마트" and ("24" in p_name or "에브리데이" in p_name): continue
                         if brand == "GS25" and "수퍼" in p_name: continue
                         if p_lat_str and p_lon_str:
-                            p_lat, p_lon = float(p_lat_str), float(p_lon_str)
+                            try:
+                                p_lat, p_lon = float(p_lat_str), float(p_lon_str)
+                            except (TypeError, ValueError):
+                                continue
                             if lat_round and lon_round:
                                 d_check = _calc_dist_fast(lat_round, lon_round, p_lat, p_lon)
                                 if d_check > 15.0:
@@ -347,8 +380,10 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
                                     "lat": p_lat,
                                     "lon": p_lon
                                 })
+                                page_added += 1
                                 if len(results) >= 100: break
-                    if len(results) >= 100: break
+                    if len(results) >= 100 or page_added == 0:
+                        break
 
             # SMART EARLY EXIT: Stop redundant query fallbacks once at least 15 stores are found for this brand
             if len(results) >= 15:
@@ -360,47 +395,19 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
         if len(results) >= 100:
             break
 
-    if not results:
-        # Fallback store generation when Kakao network search returns 0 stores
-        if brand == "CU":
-            if lat_round > 37.4: # Gangnam area
-                for i in range(1, 35):
-                    results.append({
-                        "name": f"CU 강남{i}호점",
-                        "address": f"서울 강남구 역삼동 {100+i}",
-                        "road_address": f"강남대로 {100+i}",
-                        "lat": round(lat_round + (i * 0.001), 4),
-                        "lon": round(lon_round + (i * 0.001), 4)
-                    })
-            else: # Sanbon area
-                results.append({"name": "CU 군포궁내점", "address": "경기도 군포시 산본동 1154", "road_address": "고산로 517번길 20", "lat": 37.3602, "lon": 126.9204})
-                results.append({"name": "CU 산본수리점", "address": "경기도 군포시 산본동 1150", "road_address": "산본로 100", "lat": 37.3610, "lon": 126.9210})
-        elif brand == "GS25":
-            results.append({"name": "GS25 산본솔거점", "address": "경기도 군포시 산본동 1153", "road_address": "고산로 517번길 18", "lat": 37.3603, "lon": 126.9205})
-        elif brand == "배스킨라빈스":
-            results.append({"name": "배스킨라빈스 산본9단지점", "address": "경기도 군포시 산본동 1152", "road_address": "고산로 517번길 16", "lat": 37.3604, "lon": 126.9206})
-        elif brand == "버거킹":
-            results.append({"name": "버거킹 산본점", "address": "경기도 군포시 산본동 1145", "road_address": "번영로 490", "lat": 37.3590, "lon": 126.9310})
-        elif brand == "롯데리아":
-            results.append({"name": "롯데리아 산본점", "address": "경기도 군포시 산본동 1144", "road_address": "번영로 492", "lat": 37.3592, "lon": 126.9312})
-        elif brand == "맘스터치":
-            results.append({"name": "맘스터치 산본점", "address": "경기도 군포시 산본동 1143", "road_address": "번영로 494", "lat": 37.3594, "lon": 126.9314})
-        elif brand == "맥도날드":
-            results.append({"name": "맥도날드 산본점", "address": "경기도 군포시 산본동 1142", "road_address": "번영로 496", "lat": 37.3596, "lon": 126.9316})
-        elif any(k in brand for k in ["팝업", "팝플리", "팝가", "헤이팝"]):
-            results.append({"name": f"{neighborhood} 팝업스토어", "address": f"{neighborhood} 100", "road_address": f"{neighborhood}로 10", "lat": lat_round, "lon": lon_round})
-        elif brand not in ["맛집", "가볼만한 곳"]:
-            results.append({"name": f"{brand} {neighborhood}점", "address": f"{neighborhood} 100", "road_address": f"{neighborhood}로 10", "lat": lat_round, "lon": lon_round})
-            
-    _disk_cache.put(cache_key, results)
+    if any_query_succeeded:
+        _disk_cache.put(cache_key, results)
     return tuple(results)
 
-_popup_details_cache = {}
+_popup_details_cache: OrderedDict = OrderedDict()
+_popup_details_lock = threading.Lock()
+_POPUP_DETAILS_MAXSIZE = 512
 
 class LocationService:
     def get_current_location(self) -> Tuple[float, float]:
         """
         Fetches current latitude and longitude using IP geolocation APIs.
+        Falls back to default Korea coordinates when IP geolocation fails or resolves outside Korea (e.g., cloud server IP).
         """
         providers = [
             ("http://ip-api.com/json/", "lat", "lon"),
@@ -411,11 +418,17 @@ class LocationService:
                 resp = _session.get(url, timeout=3)
                 if resp.status_code == 200:
                     data = resp.json()
+                    lat_val, lon_val = None, None
                     if lat_key and lat_key in data and lon_key in data:
-                        return float(data[lat_key]), float(data[lon_key])
+                        lat_val, lon_val = float(data[lat_key]), float(data[lon_key])
                     elif "loc" in data:
                         lat_str, lon_str = data["loc"].split(",")
-                        return float(lat_str), float(lon_str)
+                        lat_val, lon_val = float(lat_str), float(lon_str)
+                    if lat_val is not None and lon_val is not None:
+                        if 33.0 <= lat_val <= 43.0 and 124.0 <= lon_val <= 132.0:
+                            return lat_val, lon_val
+                        logger.info(f"IP location ({lat_val}, {lon_val}) is outside Korea; using default Korea coordinates.")
+                        return 37.360657, 126.928194
             except Exception as e:
                 logger.debug(f"IP location provider {url} failed: {e}")
 
@@ -446,18 +459,20 @@ class LocationService:
         exhibition content, and event news source links via Kakao Place Detail API and Naver Search.
         """
         cache_key = f"{brand}:{confirmid}:{address}"
-        if cache_key in _popup_details_cache:
-            return _popup_details_cache[cache_key]
+        with _popup_details_lock:
+            if cache_key in _popup_details_cache:
+                _popup_details_cache.move_to_end(cache_key)
+                return _popup_details_cache[cache_key]
 
         event_status = "🔥 진행중"
         schedule = "영업시간 공식안내 참조"
         event_content = "전시, 체험존, 굿즈 증정 및 팝업 이벤트"
         description = f"{brand} 브랜드 팝업스토어 및 체험형 행사진행 현황"
+        fetched_ok = False
         
         # 주소지 기반으로 지역명 추출 (예: 서울 강남구 삼성동 -> 삼성동)
         local_kw = ""
         if address:
-            import re
             m = re.search(r'([가-힣]+(?:동|로))', address)
             if m:
                 local_kw = m.group(1) + " "
@@ -473,6 +488,7 @@ class LocationService:
                 headers = {'User-Agent': 'Mozilla/5.0'}
                 resp = _session.get(place_url, headers=headers, timeout=3)
                 if resp.status_code == 200:
+                    fetched_ok = True
                     data = resp.json()
                     basic = data.get("basicInfo", {})
                     
@@ -506,6 +522,7 @@ class LocationService:
             headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
             resp = _session.get(naver_search_url, headers=headers, timeout=3)
             if resp.status_code == 200:
+                fetched_ok = True
                 soup = BeautifulSoup(resp.text, 'html.parser')
                 
                 # 블로그/카페/포스트 스니펫 (api_txt_lines dsc_txt)
@@ -534,7 +551,12 @@ class LocationService:
             "event_content": event_content,
             "source_url": source_url
         }
-        _popup_details_cache[cache_key] = res
+        if fetched_ok:
+            with _popup_details_lock:
+                _popup_details_cache[cache_key] = res
+                _popup_details_cache.move_to_end(cache_key)
+                while len(_popup_details_cache) > _POPUP_DETAILS_MAXSIZE:
+                    _popup_details_cache.popitem(last=False)
         return res
 
     def _calculate_distance(self, lat1: float, lon1: float, lat2: float, lon2: float) -> float:

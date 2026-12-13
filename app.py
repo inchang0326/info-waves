@@ -1,7 +1,6 @@
 import os
 import copy
 import logging
-import importlib
 import streamlit as st
 import folium
 from folium.plugins import MarkerCluster
@@ -11,12 +10,7 @@ import streamlit.components.v1 as components
 from config import settings
 from main import fetch_global_alerts, fetch_local_alerts
 
-import services.location_service
-importlib.reload(services.location_service)
 from services.location_service import LocationService
-
-import services.ui_utils
-importlib.reload(services.ui_utils)
 from services.ui_utils import (
     generate_card_html,
     generate_mini_popup_html,
@@ -519,7 +513,6 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-@st.cache_data(ttl=60, show_spinner=False)
 def get_global_data():
     try:
         return fetch_global_alerts()
@@ -532,9 +525,9 @@ with st.spinner(""):
     global_results = get_global_data()
 
 location_service = LocationService()
-auto_lat, auto_lon = location_service.get_current_location()
 
-if "map_lat" not in st.session_state:
+if "map_lat" not in st.session_state or "map_lon" not in st.session_state:
+    auto_lat, auto_lon = location_service.get_current_location()
     st.session_state["map_lat"] = auto_lat
     st.session_state["map_lon"] = auto_lon
 if "map_key_id" not in st.session_state:
@@ -549,21 +542,30 @@ if "map_click_disabled" not in st.session_state:
 # HTML5 Geolocation 1회 자동 초기화
 if not st.session_state.get("_device_loc_initialized"):
     loc_event = device_location(key="device_geolocation")
-    if loc_event and loc_event.get("status") == "success":
-        dev_lat = round(float(loc_event.get("lat")), 6)
-        dev_lon = round(float(loc_event.get("lon")), 6)
-        st.session_state["_device_loc_initialized"] = True
-        st.session_state["map_lat"] = dev_lat
-        st.session_state["map_lon"] = dev_lon
-        st.session_state["map_key_id"] += 1
-        st.session_state["_last_processed_click"] = (dev_lat, dev_lon)
-        logger.info(f"📍 Device Real Location Initialized: {dev_lat}, {dev_lon}")
+    if loc_event:
+        status = loc_event.get("status")
+        if status == "success":
+            try:
+                dev_lat = round(float(loc_event.get("lat")), 6)
+                dev_lon = round(float(loc_event.get("lon")), 6)
+            except (TypeError, ValueError):
+                dev_lat, dev_lon = None, None
+            st.session_state["_device_loc_initialized"] = True
+            if dev_lat is not None and dev_lon is not None:
+                st.session_state["map_lat"] = dev_lat
+                st.session_state["map_lon"] = dev_lon
+                st.session_state["map_key_id"] += 1
+                st.session_state["_last_processed_click"] = (dev_lat, dev_lon)
+                logger.info(f"📍 Device Real Location Initialized: {dev_lat}, {dev_lon}")
+        elif status in ("error", "unsupported"):
+            st.session_state["_device_loc_initialized"] = True
 
 def handle_search():
     sq = st.session_state.get("kmap_search", "")
     if sq:
         s_lat, s_lon = location_service.search_place(sq)
         if s_lat and s_lon:
+            st.session_state["_device_loc_initialized"] = True
             st.session_state["map_lat"] = s_lat
             st.session_state["map_lon"] = s_lon
             st.session_state["map_key_id"] += 1
@@ -704,8 +706,8 @@ if curr_view == "내 주변 맞춤 혜택":
                         popup = folium.Popup(popup_html, max_width=320)
                         icon_style = get_category_marker_icon(brand, branch.get("orig_category") or category)
                         
-                        target_clean = str(branch.get('target') or brand or '').replace('"', '').replace("'", "").replace('\\', '')
-                        brand_clean = str(brand or branch.get('target') or '').replace('"', '').replace("'", "").replace('\\', '')
+                        target_clean = str(branch.get('target') or brand or '').replace('"', '').replace("'", "").replace('\\', '').replace('`', '').replace('${', '').replace('\n', ' ').replace('\r', ' ')
+                        brand_clean = str(brand or branch.get('target') or '').replace('"', '').replace("'", "").replace('\\', '').replace('`', '').replace('${', '').replace('\n', ' ').replace('\r', ' ')
                         tooltip_text = f"[{brand_clean}] {target_clean}"
 
                         folium.Marker(
@@ -740,17 +742,22 @@ if curr_view == "내 주변 맞춤 혜택":
                     ts = search_event.get("ts")
                     if ts != st.session_state.get("_last_myloc_ts"):
                         st.session_state["_last_myloc_ts"] = ts
-                        m_lat = round(float(search_event.get("lat")), 6)
-                        m_lon = round(float(search_event.get("lon")), 6)
-                        logger.info(f"📍 Returning to My Device Location: ({m_lat}, {m_lon})")
-                        st.session_state["map_lat"] = m_lat
-                        st.session_state["map_lon"] = m_lon
-                        st.session_state["map_key_id"] += 1
-                        st.session_state["_last_processed_click"] = (m_lat, m_lon)
-                        st.session_state["data_view"] = "내 주변 맞춤 혜택"
-                        st.session_state.pop("local_results", None)
-                        st.session_state.pop("_last_searched_key", None)
-                        st.rerun()
+                        try:
+                            m_lat = round(float(search_event.get("lat")), 6)
+                            m_lon = round(float(search_event.get("lon")), 6)
+                        except (TypeError, ValueError):
+                            m_lat, m_lon = None, None
+                        if m_lat is not None and m_lon is not None:
+                            logger.info(f"📍 Returning to My Device Location: ({m_lat}, {m_lon})")
+                            st.session_state["_device_loc_initialized"] = True
+                            st.session_state["map_lat"] = m_lat
+                            st.session_state["map_lon"] = m_lon
+                            st.session_state["map_key_id"] += 1
+                            st.session_state["_last_processed_click"] = (m_lat, m_lon)
+                            st.session_state["data_view"] = "내 주변 맞춤 혜택"
+                            st.session_state.pop("local_results", None)
+                            st.session_state.pop("_last_searched_key", None)
+                            st.rerun()
 
         # Folium 맵 컴포넌트 호출
         try:
@@ -792,6 +799,7 @@ if curr_view == "내 주변 맞춤 혜택":
                         if not is_marker_click:
                             if st.session_state.get("map_lat") != c_lat or st.session_state.get("map_lon") != c_lon:
                                 logger.info(f"[MAP_CLICK_PROCESS] Relocating center base to ({c_lat}, {c_lon})")
+                                st.session_state["_device_loc_initialized"] = True
                                 st.session_state["map_lat"] = c_lat
                                 st.session_state["map_lon"] = c_lon
                                 st.session_state["map_key_id"] += 1
@@ -860,9 +868,11 @@ if curr_view == "내 주변 맞춤 혜택":
                 
                 is_expanded = False
                 with st.expander(format_expander_title(cat, len(grouped_items)), expanded=is_expanded):
-                    for (brand, title, link), branch_items in grouped_items.items():
-                        card = generate_card_html(brand, title, link, branch_items)
-                        st.markdown(card, unsafe_allow_html=True)
+                    cards_html = "".join(
+                        generate_card_html(brand, title, link, branch_items)
+                        for (brand, title, link), branch_items in grouped_items.items()
+                    )
+                    st.markdown(cards_html, unsafe_allow_html=True)
                         
             if not has_local:
                 st.info("현재 지정한 위치 주변에 매칭되는 소식이 없습니다.")

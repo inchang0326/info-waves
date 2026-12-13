@@ -4,11 +4,10 @@ import concurrent.futures
 import re
 import streamlit as st
 
-import services.scraper_service as scraper_module
 from services.location_service import LocationService
 from services.scraper_service import (
     RuliwebHotDealScraper, NaverPlaceDirectScraper,
-    HybridOfficialScraper
+    HybridOfficialScraper, GuziMapScraper
 )
 from services.logger_utils import setup_logger
 
@@ -22,24 +21,10 @@ def fetch_global_alerts() -> dict:
     """
     logger.info("글로벌(위치 무관) 데이터 수집을 시작합니다...")
     
-    # 1. 기본 공식 혜택 스크래퍼 등록
     scrapers = [
         HybridOfficialScraper(),
+        GuziMapScraper(),
     ]
-    
-    # 2. scraper_service에 정의된 거지맵 및 가성비 수집기 동적 등록 (클래스명 불일치 방어)
-    candidate_scraper_names = [
-        "GeojiMapScraper", "GuziMapScraper", "GujiMapScraper", 
-        "GuziScraper", "GeojimapScraper", "CheapestFoodScraper"
-    ]
-    for name in candidate_scraper_names:
-        scraper_cls = getattr(scraper_module, name, None)
-        if scraper_cls and callable(scraper_cls):
-            try:
-                scrapers.append(scraper_cls())
-                logger.info(f"추가 스크래퍼 로드 완료: {name}")
-            except Exception as e:
-                logger.warning(f"스크래퍼 {name} 인스턴스화 실패: {e}")
 
     return _run_scrapers(scrapers)
 
@@ -156,52 +141,99 @@ def fetch_local_alerts(lat: float, lon: float, _global_results: dict, radius_km:
         all_local_items.append(local_item)
     
     # =========================================================================
-    # 2. 브랜드 핫딜 매장 검색 로직
+    # 2. 브랜드 핫딜 매장 및 주변 추천(맛집/가볼만한 곳/대형 이벤트) 통합 병렬 조회
     # =========================================================================
-    for cat in list(local_categorized_results.keys()):
-        if cat in ["거지맵 (가성비 식당 & 초저가 혜택)", "추천 맛집", "가볼만한 곳", "대형 이벤트"]:
-            continue
-        items_in_cat = _global_results.get(cat, [])
-        if not items_in_cat: 
-            continue
-        
-        unique_brands = list(set(item.get("target") for item in items_in_cat if item.get("target")))
-        
-        brand_to_places = {}
-        def _fetch_brand(b):
-            return b, location_service.search_nearby_brand(lat, lon, neighborhood, b, max_distance_km=radius_km)
+    keywords_to_search = {
+        "추천 맛집": "맛집",
+        "가볼만한 곳": "가볼만한 곳",
+        "대형 이벤트": "페스티벌"
+    }
+    excluded_brand_cats = {"거지맵 (가성비 식당 & 초저가 혜택)", "추천 맛집", "가볼만한 곳", "대형 이벤트"}
 
+    all_query_brands = set(keywords_to_search.values())
+    for cat in local_categorized_results.keys():
+        if cat in excluded_brand_cats:
+            continue
+        for item in _global_results.get(cat, []):
+            target = item.get("target")
+            if target:
+                all_query_brands.add(target)
+
+    brand_to_places = {}
+    def _fetch_brand(b):
+        return b, location_service.search_nearby_brand(lat, lon, neighborhood, b, max_distance_km=radius_km)
+
+    if all_query_brands:
         with concurrent.futures.ThreadPoolExecutor(max_workers=30) as executor:
-            futures = [executor.submit(_fetch_brand, b) for b in unique_brands]
-            for future in concurrent.futures.as_completed(futures):
+            future_to_brand = {executor.submit(_fetch_brand, b): b for b in all_query_brands}
+            for future in concurrent.futures.as_completed(future_to_brand):
+                b_key = future_to_brand[future]
                 try:
                     b, places = future.result()
                     brand_to_places[b] = places
                 except Exception as e:
-                    logger.exception(f"주변 매장 검색 중 오류 발생: {e}")
+                    logger.exception(f"주변 매장({b_key}) 검색 중 오류 발생: {e}")
 
-        seen_popup_coords = set()
+    # 팝업스토어 상세 정보 병렬 조회 대상 선별
+    popup_candidates = []
+    seen_popup_coords = set()
+    for item in _global_results.get("팝업스토어 & 전시/행사", []):
+        brand = item.get("target")
+        if not brand:
+            continue
+        for p in brand_to_places.get(brand, []):
+            coord_key = (round(p["lat"], 4), round(p["lon"], 4), p["name"])
+            if coord_key in seen_popup_coords:
+                continue
+            seen_popup_coords.add(coord_key)
+            popup_candidates.append((coord_key, p))
+
+    popup_details_map = {}
+    if popup_candidates:
+        def _fetch_popup_detail(coord_key, place):
+            return coord_key, location_service.fetch_popup_event_details(
+                brand=place["name"],
+                confirmid=place.get("confirmid"),
+                address=place.get("address", "")
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(15, len(popup_candidates))) as popup_executor:
+            popup_futures = {
+                popup_executor.submit(_fetch_popup_detail, ck, pl): ck
+                for ck, pl in popup_candidates
+            }
+            for future in concurrent.futures.as_completed(popup_futures):
+                ck = popup_futures[future]
+                try:
+                    _, details = future.result()
+                    popup_details_map[ck] = details
+                except Exception as e:
+                    logger.exception(f"팝업스토어 상세 정보 조회 중 오류 발생 ({ck}): {e}")
+
+    for cat in list(local_categorized_results.keys()):
+        if cat in excluded_brand_cats:
+            continue
+        items_in_cat = _global_results.get(cat, [])
+        if not items_in_cat:
+            continue
+
+        seen_cat_popup_coords = set()
         for item in items_in_cat:
             brand = item.get("target")
-            if not brand: 
+            if not brand:
                 continue
             places = brand_to_places.get(brand, [])
             for p in places:
                 event_details = {}
                 if cat == "팝업스토어 & 전시/행사":
                     coord_key = (round(p["lat"], 4), round(p["lon"], 4), p["name"])
-                    if coord_key in seen_popup_coords:
+                    if coord_key in seen_cat_popup_coords:
                         continue
-                    seen_popup_coords.add(coord_key)
+                    seen_cat_popup_coords.add(coord_key)
                     actual_brand = p["name"]
                     actual_title = f"[{p['name']}] {p.get('address', '')} - 팝업스토어 & 브랜드 행사진행 현황"
                     actual_details = item.get("source_url") or item.get("details")
-
-                    event_details = location_service.fetch_popup_event_details(
-                        brand=p["name"],
-                        confirmid=p.get("confirmid"),
-                        address=p.get("address", "")
-                    )
+                    event_details = popup_details_map.get(coord_key, {})
                 else:
                     actual_brand = brand
                     actual_title = item.get("title")
@@ -231,51 +263,33 @@ def fetch_local_alerts(lat: float, lon: float, _global_results: dict, radius_km:
                 all_local_items.append(local_item)
 
     # =========================================================================
-    # 3. 주변 맛집, 가볼만한 곳, 대형 이벤트 병렬 다이렉트 조회
+    # 3. 주변 맛집, 가볼만한 곳, 대형 이벤트 결과 매핑
     # =========================================================================
-    keywords_to_search = {
-        "추천 맛집": "맛집",
-        "가볼만한 곳": "가볼만한 곳",
-        "대형 이벤트": "페스티벌"
-    }
-
-    def _fetch_keyword_places(cat_name, keyword):
-        places = location_service.search_nearby_brand(lat, lon, neighborhood, keyword, max_distance_km=radius_km)
-        return cat_name, places
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as kw_executor:
-        kw_futures = [kw_executor.submit(_fetch_keyword_places, cat, kw) for cat, kw in keywords_to_search.items()]
-        
-        for future in concurrent.futures.as_completed(kw_futures):
-            try:
-                cat_name, places = future.result()
-                
-                for p in places[:20]:
-                    dist_km = round(p.get("distance_km", 0.0), 2)
-                    encoded_name = urllib.parse.quote(p["name"])
-                    naver_url = f"https://search.naver.com/search.naver?query={encoded_name}"
-                    
-                    mapped_item = {
-                        "brand": p["name"],
-                        "target": p["name"],
-                        "title": f"📍 [{dist_km}km] {p.get('address', '')}",
-                        "details": naver_url,
-                        "category": cat_name,
-                        "orig_category": cat_name,
-                        "address": p.get("address", ""),
-                        "road_address": p.get("road_address", ""),
-                        "lat": p.get("lat"),
-                        "lon": p.get("lon")
-                    }
-                    
-                    local_categorized_results[cat_name].append(mapped_item)
-                    
-                    local_item = dict(mapped_item)
-                    local_item["category"] = "내 주변 매장 혜택"
-                    all_local_items.append(local_item)
-                    
-            except Exception as e:
-                logger.exception(f"주변 {cat_name} 검색 중 오류 발생: {e}")
+    for cat_name, keyword in keywords_to_search.items():
+        places = brand_to_places.get(keyword, [])
+        for p in places[:20]:
+            dist_km = round(p.get("distance_km", 0.0), 2)
+            encoded_name = urllib.parse.quote(p["name"])
+            naver_url = f"https://search.naver.com/search.naver?query={encoded_name}"
+            
+            mapped_item = {
+                "brand": p["name"],
+                "target": p["name"],
+                "title": f"📍 [{dist_km}km] {p.get('address', '')}",
+                "details": naver_url,
+                "category": cat_name,
+                "orig_category": cat_name,
+                "address": p.get("address", ""),
+                "road_address": p.get("road_address", ""),
+                "lat": p.get("lat"),
+                "lon": p.get("lon")
+            }
+            
+            local_categorized_results[cat_name].append(mapped_item)
+            
+            local_item = dict(mapped_item)
+            local_item["category"] = "내 주변 매장 혜택"
+            all_local_items.append(local_item)
 
     # 통합 카테고리 병합
     local_categorized_results["내 주변 매장 혜택"] = all_local_items

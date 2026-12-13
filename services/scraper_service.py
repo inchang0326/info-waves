@@ -1,4 +1,5 @@
 import os
+import concurrent.futures
 import requests
 import urllib.parse
 from bs4 import BeautifulSoup
@@ -19,39 +20,112 @@ class GuziMapScraper(AbstractScraper):
     def __init__(self):
         super().__init__("거지맵 (저예산 식당 & 초저가 혜택)")
 
+    @staticmethod
+    def _parse_rows(data) -> List[Dict[str, str]]:
+        parsed = []
+        if not isinstance(data, list):
+            return parsed
+        for r in data:
+            name = r.get("name")
+            if not name:
+                continue
+            menu = r.get("latest_menu_name") or "가성비 식단"
+            price = r.get("latest_price_krw")
+            price_str = ""
+            if price is not None and price != "":
+                try:
+                    price_num = int(float(price))
+                    if price_num:
+                        price_str = f" ({price_num:,}원)"
+                except (TypeError, ValueError):
+                    price_str = f" ({price}원)"
+            addr = r.get("address", "")
+            link = "https://xn--v69ak0xskm.com"
+            title = f"거지맵 가성비 식당: {menu}{price_str} | {addr}"
+            try:
+                lat_val = float(r.get("lat")) if r.get("lat") is not None else None
+                lon_val = float(r.get("lng")) if r.get("lng") is not None else None
+            except (TypeError, ValueError):
+                lat_val, lon_val = None, None
+
+            parsed.append({
+                "target": f"거지맵 - {name}",
+                "title": title,
+                "details": link,
+                "category": "거지맵 (가성비 식당 & 초저가 혜택)",
+                "lat": lat_val,
+                "lon": lon_val,
+                "address": addr,
+                "brand": name
+            })
+        return parsed
+
     def scrape(self) -> List[Dict[str, str]]:
-        url = "https://lzeazgyvjzireemncjep.supabase.co/rest/v1/restaurants_public?select=*"
+        url = "https://lzeazgyvjzireemncjep.supabase.co/rest/v1/restaurants_public?select=name,address,latest_menu_name,latest_price_krw,lat,lng"
         supabase_key = os.getenv("GUZIMAP_API_KEY") or os.getenv("SUPABASE_KEY") or "sb_publishable_b7EOyF1IuulD2ZU-VYqtCA_2L3X6PSV"
-        headers = {
+        base_headers = {
             "apikey": supabase_key,
             "Authorization": f"Bearer {supabase_key}",
             "User-Agent": "Mozilla/5.0"
         }
         results = []
+        page_size = 1000
+        max_pages = 20
         try:
-            resp = requests.get(url, headers=headers, timeout=15)
-            if resp.status_code == 200:
-                data = resp.json()
-                for r in data:
-                    name = r.get("name")
-                    if not name: continue
-                    menu = r.get("latest_menu_name") or "가성비 식단"
-                    price = r.get("latest_price_krw")
-                    price_str = f" ({price:,}원)" if price else ""
-                    addr = r.get("address", "")
-                    link = "https://xn--v69ak0xskm.com"
-                    title = f"거지맵 가성비 식당: {menu}{price_str} | {addr}"
-                    
-                    results.append({
-                        "target": f"거지맵 - {name}",
-                        "title": title,
-                        "details": link,
-                        "category": "거지맵 (가성비 식당 & 초저가 혜택)",
-                        "lat": float(r.get("lat")) if r.get("lat") else None,
-                        "lon": float(r.get("lng")) if r.get("lng") else None,
-                        "address": addr,
-                        "brand": name
-                    })
+            first_headers = dict(base_headers)
+            first_headers["Range"] = f"0-{page_size - 1}"
+            first_headers["Prefer"] = "count=exact"
+            first_resp = requests.get(url, headers=first_headers, timeout=15)
+            if first_resp.status_code not in (200, 206):
+                return results
+            first_data = first_resp.json()
+            if not isinstance(first_data, list) or not first_data:
+                return results
+            results.extend(self._parse_rows(first_data))
+            if len(first_data) < page_size:
+                return results
+
+            # Determine total row count from Content-Range header for parallel pagination
+            total_rows = None
+            content_range = first_resp.headers.get("Content-Range", "") if hasattr(first_resp, "headers") else ""
+            if isinstance(content_range, str) and "/" in content_range:
+                total_part = content_range.split("/")[-1].strip()
+                if total_part.isdigit():
+                    total_rows = int(total_part)
+
+            if total_rows and total_rows > page_size:
+                max_total = min(total_rows, page_size * max_pages)
+                offsets = list(range(page_size, max_total, page_size))
+
+                def _fetch_page(offset: int):
+                    try:
+                        headers = dict(base_headers)
+                        headers["Range"] = f"{offset}-{offset + page_size - 1}"
+                        resp = requests.get(url, headers=headers, timeout=15)
+                        if resp.status_code not in (200, 206):
+                            return []
+                        return self._parse_rows(resp.json())
+                    except Exception as page_err:
+                        logger.warning(f"GuziMap page fetch failed at offset {offset}: {page_err}")
+                        return []
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(offsets))) as executor:
+                    for batch in executor.map(_fetch_page, offsets):
+                        results.extend(batch)
+            else:
+                for page in range(1, max_pages):
+                    offset = page * page_size
+                    headers = dict(base_headers)
+                    headers["Range"] = f"{offset}-{offset + page_size - 1}"
+                    resp = requests.get(url, headers=headers, timeout=15)
+                    if resp.status_code not in (200, 206):
+                        break
+                    data = resp.json()
+                    if not isinstance(data, list) or not data:
+                        break
+                    results.extend(self._parse_rows(data))
+                    if len(data) < page_size:
+                        break
         except Exception as e:
             logger.exception(f"GuziMap scraping failed: {e}")
         return results
@@ -173,8 +247,6 @@ class DynamicTopBrandsScraper(AbstractScraper):
             
         return results
 
-import concurrent.futures
-
 class FallbackUrlManager:
     """
     Verifies link health for scraped event URLs and manages fallback to brand main landing page URLs.
@@ -191,6 +263,9 @@ class FallbackUrlManager:
         if not event_url or not isinstance(event_url, str) or not (event_url.startswith("http://") or event_url.startswith("https://")):
             return fallback_url
 
+        if event_url == fallback_url:
+            return fallback_url
+
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }
@@ -204,12 +279,19 @@ class FallbackUrlManager:
             pass
 
         # Streamed GET check (timeout=2s)
+        resp = None
         try:
             resp = requests.get(event_url, headers=headers, timeout=2, stream=True)
             if resp.status_code < 400:
                 return event_url
         except Exception:
             pass
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
 
         # Fallback to main brand page URL
         return fallback_url
@@ -445,14 +527,6 @@ class HybridOfficialScraper(AbstractScraper):
             for item in fetched_items:
                 if item:
                     results.append(item)
-                    
-        # 거지맵 병합
-        try:
-            guzi_items = GuziMapScraper().scrape()
-            if guzi_items:
-                results.extend(guzi_items)
-        except Exception as e:
-            logger.exception(f"GuziMap fetch error: {e}")
 
         return results
 

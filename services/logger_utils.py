@@ -5,8 +5,11 @@ import os
 LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs")
 
 # Ensure log directory exists
-if not os.path.exists(LOG_DIR):
-    os.makedirs(LOG_DIR, exist_ok=True)
+try:
+    if not os.path.exists(LOG_DIR):
+        os.makedirs(LOG_DIR, exist_ok=True)
+except Exception:
+    pass
 
 LOG_FILE = os.path.join(LOG_DIR, "info_waves.log")
 

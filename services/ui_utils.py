@@ -2,6 +2,7 @@ import re
 import html
 import base64
 import hashlib
+import functools
 import urllib.parse
 from services.logger_utils import setup_logger
 
@@ -19,6 +20,7 @@ def sanitize_text(text: str) -> str:
     return escaped.replace("`", "&#96;").replace("${", "&#36;{").replace("\\", "&#92;")
 
 
+@functools.lru_cache(maxsize=512)
 def get_brand_logo(brand_name: str) -> str:
     """
     브랜드 공식 Favicon 및 CDN 로고 URL을 반환하며, 매칭되지 않는 경우 기본 배지를 반환합니다.
@@ -129,6 +131,7 @@ def get_brand_logo(brand_name: str) -> str:
     return get_brand_fallback_badge(brand_name)
 
 
+@functools.lru_cache(maxsize=512)
 def get_brand_fallback_badge(brand_name: str) -> str:
     """
     이미지 로드 실패 시 표시할 Base64 SVG 배지를 생성합니다.
@@ -291,9 +294,6 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
     """
     혜택 리스트에 표시되는 인라인 스타일 카드 HTML을 생성합니다.
     """
-    logo_url = get_brand_logo(brand)
-    fallback_badge = get_brand_fallback_badge(brand)
-
     href = link if (link and str(link).startswith("http")) else f"https://search.naver.com/search.naver?query={urllib.parse.quote(str(link or brand))}"
     if "xn--v69ak0xskm.com" in href:
         target_item = (branches[0] if (branches and len(branches) > 0) else None)
@@ -360,6 +360,8 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
     if hide_logo:
         header_content = f'<div style="font-size: 16px; font-weight: 800; color: var(--text-main); padding-bottom: 8px;">{escaped_brand or "이름 없음"}</div>'
     else:
+        logo_url = get_brand_logo(brand)
+        fallback_badge = get_brand_fallback_badge(brand)
         header_content = (
             f'<img src="{logo_url}" '
             f'onerror="this.onerror=null;this.src=\'{fallback_badge}\';" '
@@ -426,13 +428,16 @@ def generate_mini_popup_html(brand: str, title: str, link: str, item_dict: dict 
 
     detail_btn = f'<a href="{href}" target="_blank" rel="noopener noreferrer" style="font-size:12px; color:#2563EB; text-decoration:none; font-weight:700;">자세히 보기</a>' if show_detail_btn else ""
     
-    logo_url = get_brand_logo(brand)
-    fallback_badge = get_brand_fallback_badge(brand)
     category = str(item_dict.get("category", "") if item_dict else "")
     hide_logo = any(k in category for k in ["추천 맛집", "가볼만한 곳", "대형 이벤트", "거지맵", "팝업스토어"])
-    
+
     # 이미지 로드 실패 시 SVG 대체 배지 동적 표시 복원
-    logo_html = "" if hide_logo else f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_badge}\';" style="width:24px; height:24px; border-radius:6px; margin-right:8px; border:1px solid #e5e7eb; object-fit:contain; background:white;" />'
+    if hide_logo:
+        logo_html = ""
+    else:
+        logo_url = get_brand_logo(brand)
+        fallback_badge = get_brand_fallback_badge(brand)
+        logo_html = f'<img src="{logo_url}" onerror="this.onerror=null;this.src=\'{fallback_badge}\';" style="width:24px; height:24px; border-radius:6px; margin-right:8px; border:1px solid #e5e7eb; object-fit:contain; background:white;" />'
 
     if item_dict and item_dict.get("description"):
         desc = sanitize_text(item_dict.get("description", ""))
