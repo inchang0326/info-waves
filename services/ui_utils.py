@@ -226,11 +226,20 @@ def inject_global_clipboard_script():
         if (oldScript1) oldScript1.remove();
         const oldScript2 = parentDoc.getElementById('info-waves-global-js-v2');
         if (oldScript2) oldScript2.remove();
+        const oldScript3 = parentDoc.getElementById('info-waves-global-js-v3');
+        if (oldScript3) oldScript3.remove();
 
-        if (!parentDoc.getElementById('info-waves-global-js-v3')) {
+        if (!parentDoc.getElementById('info-waves-global-js-v4')) {
             const script = parentDoc.createElement('script');
-            script.id = 'info-waves-global-js-v3';
+            script.id = 'info-waves-global-js-v4';
             script.innerHTML = `
+                document.addEventListener('error', function(e) {
+                    const img = e.target;
+                    if (img && img.tagName === 'IMG' && img.getAttribute('data-fallback') && !img.getAttribute('data-fb-applied')) {
+                        img.setAttribute('data-fb-applied', '1');
+                        img.src = img.getAttribute('data-fallback');
+                    }
+                }, true);
                 document.addEventListener('click', function(e) {
                     let themeBtn = e.target.closest('#custom-theme-toggle');
                     if (themeBtn) {
@@ -340,7 +349,7 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
                     f'</div>'
                 )
         branches_html = (
-            f'<details class="branches-details" onclick="event.stopPropagation();">'
+            f'<details class="branches-details">'
             f'<summary>'
             f'<span>매칭 주소</span>'
             f'<span class="dropdown-arrow" style="display: inline-block; width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); transition: transform 0.2s ease; margin-left: auto; margin-right: 4px; margin-bottom: 2px;"></span>'
@@ -364,7 +373,7 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
         fallback_badge = get_brand_fallback_badge(brand)
         header_content = (
             f'<img src="{logo_url}" '
-            f'onerror="this.onerror=null;this.src=\'{fallback_badge}\';" '
+            f'data-fallback="{fallback_badge}" '
             f'class="info-card-logo" alt="{escaped_brand}" referrerpolicy="no-referrer" />'
         )
 
