@@ -61,7 +61,7 @@ class GuziMapScraper(AbstractScraper):
         return parsed
 
     def scrape(self) -> List[Dict[str, str]]:
-        url = "https://lzeazgyvjzireemncjep.supabase.co/rest/v1/restaurants_public?select=name,address,latest_menu_name,latest_price_krw,lat,lng"
+        url = "https://lzeazgyvjzireemncjep.supabase.co/rest/v1/restaurants_public?select=name,address,latest_menu_name,latest_price_krw,lat,lng&order=id.asc"
         supabase_key = os.getenv("GUZIMAP_API_KEY") or os.getenv("SUPABASE_KEY") or "sb_publishable_b7EOyF1IuulD2ZU-VYqtCA_2L3X6PSV"
         base_headers = {
             "apikey": supabase_key,
@@ -346,31 +346,31 @@ class HybridOfficialScraper(AbstractScraper):
             {"target": "버거킹", "main_url": "https://www.burgerking.co.kr", "event_url": "https://www.burgerking.co.kr/#/event", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "롯데리아", "main_url": "https://www.lotteeatz.com", "event_url": "https://www.lotteeatz.com/event/main", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "맘스터치", "main_url": "https://momstouch.co.kr", "event_url": "https://momstouch.co.kr/m/brand/event.php", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "KFC", "main_url": "https://www.kfckorea.com", "event_url": "https://www.kfckorea.com/promotion/eventList", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "맥도날드", "main_url": "https://www.mcdonalds.co.kr", "event_url": "https://www.mcdonalds.co.kr/kor/promotion/list.do", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "KFC", "main_url": "https://www.kfckorea.com", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "맥도날드", "main_url": "https://www.mcdonalds.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "파파이스", "main_url": "https://www.popeyes.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             
             # 피자
             {"target": "도미노피자", "main_url": "https://web.dominos.co.kr", "event_url": "https://web.dominos.co.kr/event/list?gubun=E0200", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "파파존스", "main_url": "https://pji.co.kr", "event_url": "https://pji.co.kr/event/list", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "피자헛", "main_url": "https://www.pizzahut.co.kr", "event_url": "https://www.pizzahut.co.kr/event", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "파파존스", "main_url": "https://pji.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "피자헛", "main_url": "https://www.pizzahut.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "노모어피자", "main_url": "https://nomorepizza.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
 
             # 치킨
             {"target": "교촌치킨", "main_url": "https://www.kyochon.com", "event_url": "https://www.kyochon.com/events/list", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "BBQ", "main_url": "https://bbq.co.kr", "event_url": "https://bbq.co.kr/events", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "BHC", "main_url": "https://www.bhc.co.kr", "event_url": "https://www.bhc.co.kr/event", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "BHC", "main_url": "https://www.bhc.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "푸라닭", "main_url": "https://www.puradakchicken.com", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "가마치통닭", "main_url": "https://www.gamachi.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "자담치킨", "main_url": "https://ejadam.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "굽네치킨", "main_url": "https://www.goobne.co.kr", "event_url": "https://www.goobne.co.kr/event/list", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "굽네치킨", "main_url": "https://www.goobne.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "천년닭강정", "main_url": "https://1000dak.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             
             # 베이커리 / 디저트
             {"target": "파리바게뜨", "main_url": "https://www.paris.co.kr", "event_url": "https://www.paris.co.kr/promotion/", "category": "카페 및 베이커리/디저트"},
             {"target": "뚜레쥬르", "main_url": "https://www.tlj.co.kr", "event_url": "https://www.tlj.co.kr/community/event/list.asp", "category": "카페 및 베이커리/디저트"},
             {"target": "파리크라상", "main_url": "https://www.pariscroissant.co.kr", "category": "카페 및 베이커리/디저트"},
-            {"target": "배스킨라빈스", "main_url": "https://www.baskinrobbins.co.kr", "event_url": "https://www.baskinrobbins.co.kr/event/list.php", "category": "카페 및 베이커리/디저트"},
+            {"target": "배스킨라빈스", "main_url": "https://www.baskinrobbins.co.kr", "category": "카페 및 베이커리/디저트"},
 
             # 카페 프랜차이즈
             {"target": "스타벅스", "main_url": "https://www.starbucks.co.kr", "event_url": "https://www.starbucks.co.kr/whats_new/campaign_list.do", "category": "카페 및 베이커리/디저트"},
@@ -380,31 +380,31 @@ class HybridOfficialScraper(AbstractScraper):
             {"target": "이디야커피", "main_url": "https://www.ediya.com", "event_url": "https://www.ediya.com/contents/event.html", "category": "카페 및 베이커리/디저트"},
             {"target": "우지커피", "main_url": "https://oozycoffee.com", "category": "카페 및 베이커리/디저트"},
             {"target": "엔제리너스", "main_url": "https://www.lotteeatz.com", "event_url": "https://www.lotteeatz.com/event/main", "category": "카페 및 베이커리/디저트"},
-            {"target": "매머드커피", "main_url": "https://www.mmthcoffee.com", "event_url": "https://www.mmthcoffee.com/sub/news/event.html", "category": "카페 및 베이커리/디저트"},
-            {"target": "투썸플레이스", "main_url": "https://www.twosome.co.kr", "event_url": "https://www.twosome.co.kr/event/list.do", "category": "카페 및 베이커리/디저트"},
+            {"target": "매머드커피", "main_url": "https://www.mmthcoffee.com", "category": "카페 및 베이커리/디저트"},
+            {"target": "투썸플레이스", "main_url": "https://www.twosome.co.kr", "category": "카페 및 베이커리/디저트"},
             
             # H&B 스토어
             {"target": "올리브영", "main_url": "https://www.oliveyoung.co.kr", "event_url": "https://www.oliveyoung.co.kr/store/main/getEventList.do", "category": "H&B 스토어"},
-            {"target": "다이소", "main_url": "https://www.daisomall.co.kr", "event_url": "https://www.daisomall.co.kr/ds/evt/dsevt/getEventMain.do", "category": "H&B 스토어"},
+            {"target": "다이소", "main_url": "https://www.daisomall.co.kr", "category": "H&B 스토어"},
             
             # 대형마트 / 아울렛 / 백화점 팝업
-            {"target": "이마트", "main_url": "https://emart.ssg.com", "event_url": "https://store.emart.com/news/event.do", "category": "대형마트 통합"},
+            {"target": "이마트", "main_url": "https://emart.ssg.com", "category": "대형마트 통합"},
             {"target": "홈플러스", "main_url": "https://front.homeplus.co.kr", "event_url": "https://front.homeplus.co.kr/event", "category": "대형마트 통합"},
             {"target": "이마트 트레이더스", "main_url": "https://emart.ssg.com", "category": "대형마트 통합"},
             {"target": "코스트코", "main_url": "https://www.costco.co.kr", "category": "대형마트 통합"},
-            {"target": "스타필드", "main_url": "https://www.starfield.co.kr", "event_url": "https://www.starfield.co.kr/coexmall/tenant/event.do", "category": "백화점 및 프리미엄 아울렛"},
-            {"target": "현대백화점", "main_url": "https://www.ehyundai.com", "event_url": "https://www.ehyundai.com/newPortal/ev/main.do", "category": "백화점 및 프리미엄 아울렛"},
-            {"target": "롯데백화점", "main_url": "https://www.lotteshopping.com", "event_url": "https://www.lotteshopping.com/branchShopGuide/shoppingNews", "category": "백화점 및 프리미엄 아울렛"},
+            {"target": "스타필드", "main_url": "https://www.starfield.co.kr", "category": "백화점 및 프리미엄 아울렛"},
+            {"target": "현대백화점", "main_url": "https://www.ehyundai.com", "category": "백화점 및 프리미엄 아울렛"},
+            {"target": "롯데백화점", "main_url": "https://www.lotteshopping.com", "category": "백화점 및 프리미엄 아울렛"},
             {"target": "신세계백화점", "main_url": "https://www.shinsegae.com", "event_url": "https://www.shinsegae.com/shopping/event.do", "category": "백화점 및 프리미엄 아울렛"},
-            {"target": "롯데프리미엄아울렛", "main_url": "https://www.lotteshopping.com", "event_url": "https://www.lotteshopping.com/branchShopGuide/shoppingNews", "category": "백화점 및 프리미엄 아울렛"},
-            {"target": "신세계사이먼프리미엄아울렛", "main_url": "https://www.premiumoutlets.co.kr", "event_url": "https://www.premiumoutlets.co.kr/main/ko/event", "category": "백화점 및 프리미엄 아울렛"},
-            {"target": "현대프리미엄아울렛", "main_url": "https://www.ehyundai.com", "event_url": "https://www.ehyundai.com/newPortal/ev/main.do", "category": "백화점 및 프리미엄 아울렛"},
+            {"target": "롯데프리미엄아울렛", "main_url": "https://www.lotteshopping.com", "category": "백화점 및 프리미엄 아울렛"},
+            {"target": "신세계사이먼프리미엄아울렛", "main_url": "https://www.premiumoutlets.co.kr", "category": "백화점 및 프리미엄 아울렛"},
+            {"target": "현대프리미엄아울렛", "main_url": "https://www.ehyundai.com", "category": "백화점 및 프리미엄 아울렛"},
             
             # 의류 / 영화관 / 테마파크
             {"target": "유니클로", "main_url": "https://www.uniqlo.com/kr/ko/", "category": "여가 및 쇼핑 혜택"},
             {"target": "탑텐", "main_url": "https://topten10mall.com", "category": "여가 및 쇼핑 혜택"},
             {"target": "메가박스", "main_url": "https://www.megabox.co.kr", "event_url": "https://www.megabox.co.kr/event", "category": "영화관 및 문화/테마파크"},
-            {"target": "CGV", "main_url": "https://www.cgv.co.kr", "event_url": "http://cgv.co.kr/culture-event/event/", "category": "영화관 및 문화/테마파크"},
+            {"target": "CGV", "main_url": "https://www.cgv.co.kr", "category": "영화관 및 문화/테마파크"},
             {"target": "롯데시네마", "main_url": "https://www.lottecinema.co.kr", "event_url": "https://www.lottecinema.co.kr/NLCHS/Event", "category": "영화관 및 문화/테마파크"},
             {"target": "롯데월드", "main_url": "https://adventure.lotteworld.com", "event_url": "https://adventure.lotteworld.com/kor/price/benefit/information/list.do", "category": "영화관 및 문화/테마파크"},
             {"target": "에버랜드", "main_url": "https://www.everland.com", "event_url": "https://www.everland.com/everland/promotion", "category": "영화관 및 문화/테마파크"},
@@ -414,18 +414,18 @@ class HybridOfficialScraper(AbstractScraper):
             {"target": "KT 달달혜택", "main_url": "https://membership.kt.com", "category": "통신사 멤버십 혜택"},
             {"target": "유플투쁠", "main_url": "https://www.lguplus.com", "category": "통신사 멤버십 혜택"},
             {"target": "토스", "main_url": "https://toss.im", "category": "금융 및 앱테크"},
-            {"target": "네이버페이", "main_url": "https://pay.naver.com", "event_url": "https://pay.naver.com/about/events", "category": "금융 및 앱테크"},
+            {"target": "네이버페이", "main_url": "https://pay.naver.com", "category": "금융 및 앱테크"},
             {"target": "카카오페이", "main_url": "https://pay.kakao.com", "category": "금융 및 앱테크"},
             
             # 신규 검증 브랜드
             {"target": "서브웨이", "main_url": "https://www.subway.co.kr", "event_url": "https://www.subway.co.kr/eventList", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "노브랜드버거", "main_url": "https://www.shinsegaefood.com/nobrandburger/", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "프랭크버거", "main_url": "https://www.frankburger.co.kr", "event_url": "https://www.frankburger.co.kr/board/bbs/board.php?bo_table=event", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "프랭크버거", "main_url": "https://www.frankburger.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "60계치킨", "main_url": "https://www.60chicken.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "노랑통닭", "main_url": "https://www.norangtongdak.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "피자알볼로", "main_url": "https://www.pizzaalvolo.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "7번가피자", "main_url": "https://www.7thpizza.com", "category": "외식/패스트푸드 및 피자/치킨"},
-            {"target": "동대문엽기떡볶이", "main_url": "https://www.yupdduk.com", "event_url": "https://www.yupdduk.com/event/list", "category": "외식/패스트푸드 및 피자/치킨"},
+            {"target": "동대문엽기떡볶이", "main_url": "https://www.yupdduk.com", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "한솥도시락", "main_url": "https://www.hsd.co.kr", "event_url": "https://www.hsd.co.kr/event/event_list", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "역전할머니맥주", "main_url": "https://www.yeokjeonhalmae.com", "category": "외식/패스트푸드 및 피자/치킨"},
             {"target": "본죽", "main_url": "https://www.bonif.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
@@ -434,9 +434,9 @@ class HybridOfficialScraper(AbstractScraper):
             {"target": "원할머니보쌈", "main_url": "https://bossam.co.kr", "category": "외식/패스트푸드 및 피자/치킨"},
 
             {"target": "더벤티", "main_url": "https://www.theventi.co.kr", "event_url": "https://www.theventi.co.kr/new2022/news/event.html", "category": "카페 및 베이커리/디저트"},
-            {"target": "공차", "main_url": "https://www.gong-cha.co.kr", "event_url": "https://www.gong-cha.co.kr/brand/board/event.php", "category": "카페 및 베이커리/디저트"},
+            {"target": "공차", "main_url": "https://www.gong-cha.co.kr", "category": "카페 및 베이커리/디저트"},
             {"target": "할리스", "main_url": "https://www.hollys.co.kr", "event_url": "https://www.hollys.co.kr/news/event/list.do", "category": "카페 및 베이커리/디저트"},
-            {"target": "던킨", "main_url": "https://www.dunkindonuts.co.kr", "event_url": "https://www.dunkindonuts.co.kr/event/list.php", "category": "카페 및 베이커리/디저트"},
+            {"target": "던킨", "main_url": "https://www.dunkindonuts.co.kr", "category": "카페 및 베이커리/디저트"},
             {"target": "크리스피크림도넛", "main_url": "https://www.lotteeatz.com", "event_url": "https://www.lotteeatz.com/event/main", "category": "카페 및 베이커리/디저트"},
             {"target": "요아정", "main_url": "https://www.yoajung.co.kr", "category": "카페 및 베이커리/디저트"},
             {"target": "설빙", "main_url": "https://sulbing.com", "event_url": "https://sulbing.com/bbs/board.php?bo_table=event", "category": "카페 및 베이커리/디저트"},
@@ -448,9 +448,9 @@ class HybridOfficialScraper(AbstractScraper):
             {"target": "이마트에브리데이", "main_url": "https://www.emarteveryday.co.kr", "category": "대형마트 통합"},
             {"target": "무인양품", "main_url": "https://www.muji.kr", "category": "여가 및 쇼핑 혜택"},
             {"target": "모던하우스", "main_url": "https://www.modernhousemall.com", "category": "여가 및 쇼핑 혜택"},
-            {"target": "아트박스", "main_url": "https://www.poom.co.kr", "event_url": "https://www.poom.co.kr/front/event/eventList", "category": "여가 및 쇼핑 혜택"},
+            {"target": "아트박스", "main_url": "https://www.poom.co.kr", "category": "여가 및 쇼핑 혜택"},
             {"target": "스파오", "main_url": "https://spao.com", "category": "여가 및 쇼핑 혜택"},
-            {"target": "ABC마트", "main_url": "https://abcmart.a-rt.com", "event_url": "https://abcmart.a-rt.com/promotion/event", "category": "여가 및 쇼핑 혜택"},
+            {"target": "ABC마트", "main_url": "https://abcmart.a-rt.com", "category": "여가 및 쇼핑 혜택"},
             {"target": "무신사스탠다드", "main_url": "https://www.musinsa.com", "category": "여가 및 쇼핑 혜택"},
             {"target": "쏘카", "main_url": "https://www.socar.kr", "category": "여가 및 쇼핑 혜택"},
             {"target": "GS칼텍스", "main_url": "https://www.gscaltex.com", "category": "여가 및 쇼핑 혜택"},
@@ -511,8 +511,8 @@ class HybridOfficialScraper(AbstractScraper):
         }
         
         if event_url:
-            # 뉴스 기사 URL 대신 공식 이벤트 페이지 URL을 source_url로 할당
-            res["source_url"] = event_url
+            # 공식 이벤트 페이지 유효성 검증 후 404/오류 시 메인 페이지로 안전 폴백
+            res["source_url"] = FallbackUrlManager.resolve_valid_event_url(event_url, validated_url)
             
         if event_desc:
             res["description"] = event_desc

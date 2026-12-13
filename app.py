@@ -18,7 +18,8 @@ from services.ui_utils import (
     format_expander_title,
     inject_global_clipboard_script,
     get_category_marker_icon,
-    infer_category_from_brand
+    infer_category_from_brand,
+    sanitize_text
 )
 from services.logger_utils import setup_logger
 
@@ -706,8 +707,8 @@ if curr_view == "내 주변 맞춤 혜택":
                         popup = folium.Popup(popup_html, max_width=320)
                         icon_style = get_category_marker_icon(brand, branch.get("orig_category") or category)
                         
-                        target_clean = str(branch.get('target') or brand or '').replace('"', '').replace("'", "").replace('\\', '').replace('`', '').replace('${', '').replace('\n', ' ').replace('\r', ' ')
-                        brand_clean = str(brand or branch.get('target') or '').replace('"', '').replace("'", "").replace('\\', '').replace('`', '').replace('${', '').replace('\n', ' ').replace('\r', ' ')
+                        target_clean = sanitize_text(str(branch.get('target') or brand or ''))
+                        brand_clean = sanitize_text(str(brand or branch.get('target') or ''))
                         tooltip_text = f"[{brand_clean}] {target_clean}"
 
                         folium.Marker(
@@ -811,6 +812,7 @@ if curr_view == "내 주변 맞춤 혜택":
         # 탐색 실행 버튼
         st.markdown("<div style='margin-top: 5px;'></div>", unsafe_allow_html=True)
         if st.button("🔍 탐색", use_container_width=True, type="primary"):
+            st.session_state["_device_loc_initialized"] = True
             c_lat = st.session_state["map_lat"]
             c_lon = st.session_state["map_lon"]
             radius_km_val = st.session_state.get("radius_val", 3.0)

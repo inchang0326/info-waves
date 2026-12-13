@@ -34,8 +34,8 @@ def get_brand_logo(brand_name: str) -> str:
         # 편의점
         "CU": "https://www.google.com/s2/favicons?domain=cu.bgfretail.com&sz=128",
         "씨유": "https://www.google.com/s2/favicons?domain=cu.bgfretail.com&sz=128",
-        "GS25": "https://www.google.com/s2/favicons?domain=gs25.gsretail.com&sz=128",
-        "지에스": "https://www.google.com/s2/favicons?domain=gs25.gsretail.com&sz=128",
+        "GS25": get_brand_fallback_badge("GS25"),
+        "지에스": get_brand_fallback_badge("GS25"),
 
         # 패스트푸드 & 버거 & 피자 & 치킨
         "맥도날드": "https://cdn.jsdelivr.net/gh/simple-icons/simple-icons/icons/mcdonalds.svg",
@@ -115,7 +115,9 @@ def get_brand_logo(brand_name: str) -> str:
         "신전떡볶이": get_brand_fallback_badge("신전떡볶이"),
         "할리스": get_brand_fallback_badge("할리스"),
         "GS더프레시": get_brand_fallback_badge("GS더프레시"),
-        "무인양품": "https://cdn.jsdelivr.net/gh/simple-icons/simple-icons/icons/muji.svg",
+        "무인양품": get_brand_fallback_badge("무인양품"),
+        "홍콩반점": "https://www.google.com/s2/favicons?domain=theborn.co.kr&sz=128",
+        "헤이팝": "https://www.google.com/s2/favicons?domain=heypop.kr&sz=128",
         "롯데월드": get_brand_fallback_badge("롯데월드"),
     }
 
@@ -123,7 +125,7 @@ def get_brand_logo(brand_name: str) -> str:
         if key in brand_clean:
             return logo_url
 
-    eng_match = re.search(r'[a-zA-Z0-9]{3,}', brand_clean)
+    eng_match = re.search(r'[a-zA-Z]{3,}', brand_clean)
     if eng_match:
         inferred_domain = f"{eng_match.group(0).lower()}.co.kr"
         return f"https://www.google.com/s2/favicons?domain={inferred_domain}&sz=128"
@@ -197,6 +199,7 @@ def get_brand_fallback_badge(brand_name: str) -> str:
                 b64_svg = base64.b64encode(svg.encode("utf-8")).decode("utf-8")
                 return f"data:image/svg+xml;base64,{b64_svg}"
 
+    safe_display_text = html.escape(display_text)
     svg_badge = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
         '<defs>'
@@ -206,7 +209,7 @@ def get_brand_fallback_badge(brand_name: str) -> str:
         '</linearGradient>'
         '</defs>'
         '<rect width="128" height="128" rx="28" fill="url(#bgGrad)" stroke="rgba(255,255,255,0.25)" stroke-width="3"/>'
-        f'<text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="700" font-size="44">{display_text}</text>'
+        f'<text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="700" font-size="44">{safe_display_text}</text>'
         '</svg>'
     )
     b64_badge = base64.b64encode(svg_badge.encode("utf-8")).decode("utf-8")
@@ -228,18 +231,27 @@ def inject_global_clipboard_script():
         if (oldScript2) oldScript2.remove();
         const oldScript3 = parentDoc.getElementById('info-waves-global-js-v3');
         if (oldScript3) oldScript3.remove();
+        const oldScript4 = parentDoc.getElementById('info-waves-global-js-v4');
+        if (oldScript4) oldScript4.remove();
 
-        if (!parentDoc.getElementById('info-waves-global-js-v4')) {
+        if (!parentDoc.getElementById('info-waves-global-js-v5')) {
             const script = parentDoc.createElement('script');
-            script.id = 'info-waves-global-js-v4';
+            script.id = 'info-waves-global-js-v5';
             script.innerHTML = `
-                document.addEventListener('error', function(e) {
-                    const img = e.target;
+                const applyImgFallback = function(img) {
                     if (img && img.tagName === 'IMG' && img.getAttribute('data-fallback') && !img.getAttribute('data-fb-applied')) {
                         img.setAttribute('data-fb-applied', '1');
                         img.src = img.getAttribute('data-fallback');
                     }
+                };
+                document.addEventListener('error', function(e) {
+                    applyImgFallback(e.target);
                 }, true);
+                document.querySelectorAll('img[data-fallback]:not([data-fb-applied])').forEach(function(img) {
+                    if (img.complete && img.naturalWidth === 0) {
+                        applyImgFallback(img);
+                    }
+                });
                 document.addEventListener('click', function(e) {
                     let themeBtn = e.target.closest('#custom-theme-toggle');
                     if (themeBtn) {

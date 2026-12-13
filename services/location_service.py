@@ -1,4 +1,5 @@
 import os
+import time
 import sqlite3
 import contextlib
 import threading
@@ -7,8 +8,7 @@ import requests
 import json
 import math
 import re
-import functools
-from typing import Tuple, List, Dict
+from typing import Tuple, List, Dict, Any
 from requests.adapters import HTTPAdapter
 from services.logger_utils import setup_logger
 
@@ -32,8 +32,70 @@ def _calc_dist_fast(lat1: float, lon1: float, lat2: float, lon2: float) -> float
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     return R * c
 
-@functools.lru_cache(maxsize=256)
+class _TTLLRUCache:
+    def __init__(self, maxsize: int = 1024, ttl_seconds: float = 24 * 3600):
+        self._data: OrderedDict = OrderedDict()
+        self._maxsize = maxsize
+        self._ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+
+    def get(self, key: Any) -> Tuple[bool, Any]:
+        now = time.monotonic()
+        with self._lock:
+            item = self._data.get(key)
+            if item is None:
+                return False, None
+            expires_at, val = item
+            if now >= expires_at:
+                del self._data[key]
+                return False, None
+            self._data.move_to_end(key)
+            return True, val
+
+    def put(self, key: Any, value: Any) -> None:
+        expires_at = time.monotonic() + self._ttl_seconds
+        with self._lock:
+            self._data[key] = (expires_at, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self._maxsize:
+                self._data.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
+_inflight_guard = threading.Lock()
+_inflight_locks: Dict[str, List] = {}
+
+
+@contextlib.contextmanager
+def _singleflight(key: str):
+    with _inflight_guard:
+        entry = _inflight_locks.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _inflight_locks[key] = entry
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _inflight_guard:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _inflight_locks.pop(key, None)
+
+
+_neighborhood_cache = _TTLLRUCache(maxsize=256, ttl_seconds=24 * 3600)
+
+
 def _cached_get_neighborhood(lat_round: float, lon_round: float) -> str:
+    cache_key = (lat_round, lon_round)
+    hit, cached_val = _neighborhood_cache.get(cache_key)
+    if hit:
+        return cached_val
+
     # Tier 1: Official Kakao REST API coord2regioncode (If KAKAO_API_KEY is configured)
     kakao_key = getattr(settings, 'kakao_api_key', None) or os.getenv('KAKAO_API_KEY')
     if kakao_key:
@@ -52,6 +114,7 @@ def _cached_get_neighborhood(lat_round: float, lon_round: float) -> str:
                         region = c3 or c2
                     if region:
                         logger.info(f"Kakao Reverse Geocoding: {lat_round}, {lon_round} -> {region}")
+                        _neighborhood_cache.put(cache_key, region)
                         return region
         except Exception as e:
             logger.warning(f"Kakao Reverse Geocoding failed ({e})")
@@ -81,6 +144,7 @@ def _cached_get_neighborhood(lat_round: float, lon_round: float) -> str:
                 neighborhood = dong or city or address.get('city_district') or address.get('borough', '')
             if neighborhood:
                 logger.info(f"OpenStreetMap Reverse Geocoding: {lat_round}, {lon_round} -> {neighborhood}")
+                _neighborhood_cache.put(cache_key, neighborhood)
                 return neighborhood
         else:
             logger.warning(f"Nominatim Reverse Geocoding HTTP {resp.status_code}")
@@ -103,6 +167,7 @@ def _cached_get_neighborhood(lat_round: float, lon_round: float) -> str:
                 res_neighborhood = m_dong.group(1) if m_dong else locality_val
             if res_neighborhood:
                 logger.info(f"BigDataCloud Reverse Geocoding: {lat_round}, {lon_round} -> {res_neighborhood}")
+                _neighborhood_cache.put(cache_key, res_neighborhood)
                 return res_neighborhood
     except Exception as e:
         logger.warning(f"BigDataCloud reverse geocode failed: {e}")
@@ -124,15 +189,21 @@ def _cached_get_neighborhood(lat_round: float, lon_round: float) -> str:
                 if m_match:
                     res_k = f"{m_match.group(1)} {m_match.group(2)}"
                     logger.info(f"Kakao Place Reverse Geocoding: {lat_round}, {lon_round} -> {res_k}")
+                    _neighborhood_cache.put(cache_key, res_k)
                     return res_k
                 m_dong = re.search(r'([가-힣]+(?:동|읍|면))', k_addr)
                 if m_dong:
-                    logger.info(f"Kakao Place Reverse Geocoding: {lat_round}, {lon_round} -> {m_dong.group(1)}")
-                    return m_dong.group(1)
+                    res_d = m_dong.group(1)
+                    logger.info(f"Kakao Place Reverse Geocoding: {lat_round}, {lon_round} -> {res_d}")
+                    _neighborhood_cache.put(cache_key, res_d)
+                    return res_d
     except Exception as e:
         logger.warning(f"Kakao place reverse geocode failed: {e}")
 
     return ""
+
+
+_cached_get_neighborhood.cache_clear = _neighborhood_cache.clear
 
 class PersistentLocationCache:
     def __init__(self, db_path: str = "data/location_cache.sqlite", max_mem_entries: int = 2048, ttl_hours: int = 24):
@@ -165,22 +236,29 @@ class PersistentLocationCache:
                 """)
                 conn.execute("DELETE FROM location_cache WHERE cache_key LIKE '여의도동:%' AND cache_key NOT LIKE '%:37.52%' AND cache_key NOT LIKE '%:37.53%';")
                 conn.execute("DELETE FROM location_cache WHERE cache_key LIKE 'v4:%';")
+                conn.execute("DELETE FROM location_cache WHERE cache_key LIKE 'v5:%신세계사이먼%';")
                 conn.commit()
         except Exception:
             pass
 
     def _mem_put(self, cache_key: str, res: Tuple[Dict[str, str], ...]):
+        expires_at = time.monotonic() + self._ttl_hours * 3600
         with self._lock:
-            self._mem_cache[cache_key] = res
+            self._mem_cache[cache_key] = (expires_at, res)
             self._mem_cache.move_to_end(cache_key)
             while len(self._mem_cache) > self._mem_maxsize:
                 self._mem_cache.popitem(last=False)
 
     def get(self, cache_key: str) -> Tuple[Dict[str, str], ...]:
+        now = time.monotonic()
         with self._lock:
-            if cache_key in self._mem_cache:
-                self._mem_cache.move_to_end(cache_key)
-                return self._mem_cache[cache_key]
+            item = self._mem_cache.get(cache_key)
+            if item is not None:
+                expires_at, res = item
+                if now < expires_at:
+                    self._mem_cache.move_to_end(cache_key)
+                    return res
+                del self._mem_cache[cache_key]
         try:
             with contextlib.closing(self._get_connection()) as conn:
                 cursor = conn.cursor()
@@ -212,13 +290,40 @@ class PersistentLocationCache:
             pass
 
 _disk_cache = PersistentLocationCache()
+_brand_ram_cache = _TTLLRUCache(maxsize=1024, ttl_seconds=24 * 3600)
 
-@functools.lru_cache(maxsize=1024)
+
 def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float = 0.0, lon_round: float = 0.0) -> Tuple[Dict[str, str], ...]:
-    cache_key = f"v5:{neighborhood}:{brand}:{lat_round}:{lon_round}"
+    is_popup_brand = any(k in brand for k in ["팝플리", "팝가", "헤이팝", "팝업"])
+    canonical_brand = "__POPUP__" if is_popup_brand else brand
+    cache_key = f"v5:{neighborhood}:{canonical_brand}:{lat_round}:{lon_round}"
+
+    hit, ram_res = _brand_ram_cache.get(cache_key)
+    if hit:
+        return ram_res
+
     cached_res = _disk_cache.get(cache_key)
     if cached_res is not None:
+        _brand_ram_cache.put(cache_key, cached_res)
         return cached_res
+
+    with _singleflight(cache_key):
+        hit, ram_res = _brand_ram_cache.get(cache_key)
+        if hit:
+            return ram_res
+
+        cached_res = _disk_cache.get(cache_key)
+        if cached_res is not None:
+            _brand_ram_cache.put(cache_key, cached_res)
+            return cached_res
+
+        return _execute_search_nearby_brand(neighborhood, brand, lat_round, lon_round, cache_key, is_popup_brand)
+
+
+_cached_search_nearby_brand.cache_clear = _brand_ram_cache.clear
+
+
+def _execute_search_nearby_brand(neighborhood: str, brand: str, lat_round: float, lon_round: float, cache_key: str, is_popup_brand: bool) -> Tuple[Dict[str, str], ...]:
 
     queries = []
     if neighborhood:
@@ -244,7 +349,7 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
     queries.append(brand)
 
     # Location-Aware Nationwide Query Mappings for Pop-up Stores & Major Chains
-    if any(k in brand for k in ["팝플리", "팝가", "헤이팝", "팝업"]):
+    if is_popup_brand:
         if neighborhood:
             short_dong = re.sub(r"\d+동$", "동", neighborhood)
             short_gu = re.sub(r"동$", "", short_dong)
@@ -263,7 +368,7 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
             queries = [f"{neighborhood} 더현대", f"{neighborhood} 현대백화점", "더현대 팝업스토어", "현대백화점 팝업"]
         else:
             queries = ["더현대 팝업스토어", "현대백화점 팝업"]
-    elif "신세계" in brand:
+    elif "신세계" in brand and "아울렛" not in brand:
         if neighborhood:
             queries = [f"{neighborhood} 신세계백화점", "신세계백화점 팝업스토어"]
         else:
@@ -395,13 +500,13 @@ def _cached_search_nearby_brand(neighborhood: str, brand: str, lat_round: float 
         if len(results) >= 100:
             break
 
+    res_tuple = tuple(results)
     if any_query_succeeded:
+        _brand_ram_cache.put(cache_key, res_tuple)
         _disk_cache.put(cache_key, results)
-    return tuple(results)
+    return res_tuple
 
-_popup_details_cache: OrderedDict = OrderedDict()
-_popup_details_lock = threading.Lock()
-_POPUP_DETAILS_MAXSIZE = 512
+_popup_details_cache = _TTLLRUCache(maxsize=512, ttl_seconds=24 * 3600)
 
 class LocationService:
     def get_current_location(self) -> Tuple[float, float]:
@@ -459,10 +564,9 @@ class LocationService:
         exhibition content, and event news source links via Kakao Place Detail API and Naver Search.
         """
         cache_key = f"{brand}:{confirmid}:{address}"
-        with _popup_details_lock:
-            if cache_key in _popup_details_cache:
-                _popup_details_cache.move_to_end(cache_key)
-                return _popup_details_cache[cache_key]
+        hit, cached_details = _popup_details_cache.get(cache_key)
+        if hit:
+            return cached_details
 
         event_status = "🔥 진행중"
         schedule = "영업시간 공식안내 참조"
@@ -552,11 +656,7 @@ class LocationService:
             "source_url": source_url
         }
         if fetched_ok:
-            with _popup_details_lock:
-                _popup_details_cache[cache_key] = res
-                _popup_details_cache.move_to_end(cache_key)
-                while len(_popup_details_cache) > _POPUP_DETAILS_MAXSIZE:
-                    _popup_details_cache.popitem(last=False)
+            _popup_details_cache.put(cache_key, res)
         return res
 
     def _calculate_distance(self, lat1: float, lon1: float, lat2: float, lon2: float) -> float:
