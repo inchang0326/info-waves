@@ -232,7 +232,9 @@ def fetch_local_alerts(lat: float, lon: float, _global_results: dict, radius_km:
                     seen_cat_popup_coords.add(coord_key)
                     actual_brand = p["name"]
                     actual_title = f"[{p['name']}] {p.get('address', '')} - 팝업스토어 & 브랜드 행사진행 현황"
-                    actual_details = item.get("source_url") or item.get("details")
+                    # Local popup stores without a Kakao homepage must fall back to the evergreen popup directory
+                    # (details), NOT an unrelated single popup event detail URL from global scraping (source_url).
+                    actual_details = item.get("details") or item.get("source_url")
                     event_details = popup_details_map.get(coord_key, {})
                 else:
                     actual_brand = brand

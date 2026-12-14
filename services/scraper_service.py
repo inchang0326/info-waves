@@ -355,6 +355,7 @@ class FallbackUrlManager:
         # Streamed GET check (reads only first 16KB for Soft-404 inspection)
         resp = None
         network_failed = False
+        dns_failed = False
         try:
             resp = requests.get(event_url, headers=headers, timeout=timeout, stream=True, allow_redirects=True)
             status = getattr(resp, "status_code", 500)
@@ -381,8 +382,9 @@ class FallbackUrlManager:
                     if cls._is_soft_404_body(snippet):
                         return fallback_url
                 return event_url
-        except Exception:
+        except Exception as exc:
             network_failed = True
+            dns_failed = _is_dns_error(exc)
         finally:
             if resp is not None:
                 try:
@@ -390,7 +392,7 @@ class FallbackUrlManager:
                 except Exception:
                     pass
 
-        if network_failed and preserve_on_network_error:
+        if network_failed and preserve_on_network_error and not dns_failed:
             return event_url
 
         # Fallback to main brand page URL
@@ -408,6 +410,7 @@ from services.official_event_parser import (
     BRAND_CATALOG,
     KST,
     OfficialEventParser,
+    _is_dns_error,
     get_kst_today,
     is_event_active,
     is_valid_consumer_event_title,
@@ -481,31 +484,61 @@ def _brand_matches_title(brand: str, title: str) -> bool:
         if "롯데월드" not in scrubbed:
             return False
 
-    # 1. Exact brand match (with ASCII boundary protection)
-    if _token_in_text(brand_clean, title_lower):
-        return True
-
-    # 2. Curated safe aliases (explicitly prevents '현대백화점'->'현대', 'KT 달달혜택'->'KT', etc.)
+    # Build candidate brand tokens
+    tokens: List[str] = [brand_clean]
     aliases = _BRAND_MATCH_ALIASES.get(brand_clean)
     if aliases is not None:
-        return any(_token_in_text(alias, title_lower) for alias in aliases)
+        tokens.extend(aliases)
+    else:
+        no_paren = re.sub(r"\(.*?\)", "", brand_clean).strip()
+        if no_paren and no_paren != brand_clean:
+            tokens.append(no_paren)
+        for p in re.findall(r"\((.*?)\)", brand_clean):
+            p_clean = p.strip()
+            if len(p_clean) >= 2:
+                tokens.append(p_clean)
 
-    # 3. Parenthetical alias handling (e.g. '팝플리 (POPPLY)' -> '팝플리' or word-bounded 'POPPLY')
-    no_paren = re.sub(r"\(.*?\)", "", brand_clean).strip()
-    if no_paren and no_paren != brand_clean and _token_in_text(no_paren, title_lower):
-        return True
+    matched_tok = None
+    for tok in tokens:
+        if _token_in_text(tok, title_lower):
+            matched_tok = tok.strip().lower()
+            break
+    if not matched_tok:
+        return False
 
-    for p in re.findall(r"\((.*?)\)", brand_clean):
-        p_clean = p.strip()
-        if len(p_clean) >= 2 and _token_in_text(p_clean, title_lower):
-            return True
+    # Reject venue/secondary-mention hijacks where ANOTHER brand leads the headline and this brand
+    # is merely a host venue ('공차 15일 현대백화점 매장 1+1', '탑텐키즈, 스타필드서 팝업')
+    # or buried in a trailing multi-brand marketplace roundup ('11번가...던킨부터 할리스·매드포갈릭',
+    # '배달특급, 14개 브랜드 할인…피자헛·7번가피자').
+    pos = title_lower.find(matched_tok)
+    if pos > 0:
+        prefix = title_lower[:pos].strip()
+        after = title_lower[pos + len(matched_tok):]
+        # 1) Secondary brand buried after ellipsis ('...' / '…' / '···') alongside another brand with '·' or '부터'
+        if any(sep in prefix for sep in ("...", "…", "···")):
+            tail_segment = re.split(r"\.{3}|…|···", title_lower, maxsplit=1)[-1]
+            if "·" in tail_segment or "부터" in prefix:
+                return False
+        # 2) Retail/mall venue mention led by a tenant brand ('A, 현대백화점 판교점 팝업', '공차 현대백화점 매장 1+1', '신성통상 탑텐키즈, 스타필드 크리스마스 팝업')
+        if brand_clean in (
+            "현대백화점", "롯데백화점", "신세계백화점", "스타필드", "코스트코",
+            "롯데프리미엄아울렛", "현대프리미엄아울렛", "신세계사이먼프리미엄아울렛",
+        ):
+            if re.match(r"^\s*(?:매장|점|서\s|[가-힣]{1,5}점서?)", after) or ("," in prefix and "팝업" in after):
+                # Allow if the brand itself is the headline subject (prefix is only a short promo lead-in like '아우터 최대 70% 할인…')
+                if not any(lead in prefix for lead in ("할인", "세일", "특가", "연말", "겨울", "봄", "여름", "가을", "최대")):
+                    return False
+                if any(other in prefix for other in ("공차", "탑텐", "커세어", "하이모", "스파오", "무신사", "스타벅스")):
+                    return False
 
-    return False
+    return True
 
 
 def _clean_rss_description(raw_desc: str, headline: str) -> str:
     """
     Cleans Google News RSS <description> HTML:
+      - If Google News returns an <ol><li> multi-article cluster, reads ONLY the first <li>
+        so unrelated secondary headlines are never concatenated.
       - Removes <font> press/publisher tags so journalist/outlet names ('뉴시스', '매일경제')
         are NEVER glued onto the end of sentences.
       - Uses space-separated text extraction and suppresses redundant duplicates of the headline.
@@ -513,9 +546,11 @@ def _clean_rss_description(raw_desc: str, headline: str) -> str:
     if not raw_desc:
         return ""
     desc_soup = BeautifulSoup(raw_desc, "html.parser")
-    for font_tag in desc_soup.find_all("font"):
+    first_li = desc_soup.find("li")
+    target_node = first_li if first_li is not None else desc_soup
+    for font_tag in target_node.find_all("font"):
         font_tag.decompose()
-    cleaned = " ".join(desc_soup.get_text(" ", strip=True).split())
+    cleaned = " ".join(target_node.get_text(" ", strip=True).split())
     cleaned = cleaned.split(" - ")[0].strip()
     if not cleaned:
         return ""
@@ -614,7 +649,7 @@ class HybridOfficialScraper(AbstractScraper):
         ssl_aia_only = bool(brand_info.get("ssl_aia_only"))
         today = get_kst_today()
 
-        parser = official_parser or OfficialEventParser(requests.get, requests.post, timeout=6)
+        parser = official_parser or OfficialEventParser(requests.get, requests.post, timeout=5)
 
         # Stage 1: Direct official event page / API parsing (live temporal freshness)
         official_res = None
@@ -646,16 +681,24 @@ class HybridOfficialScraper(AbstractScraper):
         final_title = event_title if event_title else f"{brand} 상시 혜택 및 이벤트 (공식 홈페이지 참조)"
 
         # Validate landing URLs: preserve curated evergreen Korean event URLs against
-        # overseas US cloud geo-blocking/WAF timeouts while still demoting definitive 404/Soft-404/login-walls
+        # overseas US cloud geo-blocking/WAF timeouts while still demoting definitive 404/Soft-404/login-walls/DNS errors.
+        # Reuse Stage 1 fetch status to avoid double-timeouting the same geo-blocked event_url.
         if waf_protected or ssl_aia_only:
             validated_main = main_url
             validated_event = event_url or main_url
         else:
             validated_main = FallbackUrlManager.resolve_valid_event_url(main_url, main_url)
             if event_url:
+                stage1_status = parser.get_url_status(event_url) if hasattr(parser, "get_url_status") else None
                 if official_res:
                     # Already fetched and parsed live official events from event_url
                     validated_event = event_url
+                elif stage1_status == "network_error":
+                    # Already hit overseas geo-block/socket timeout on event_url in Stage 1; avoid 5s double-timeout
+                    validated_event = event_url
+                elif stage1_status == "dns_error":
+                    # Dead domain (NXDOMAIN) -> safely fall back to main_url
+                    validated_event = validated_main
                 else:
                     validated_event = FallbackUrlManager.resolve_valid_event_url(
                         event_url,
@@ -690,7 +733,7 @@ class HybridOfficialScraper(AbstractScraper):
 
     def scrape(self) -> List[Dict[str, str]]:
         results = []
-        shared_parser = OfficialEventParser(requests.get, requests.post, timeout=6)
+        shared_parser = OfficialEventParser(requests.get, requests.post, timeout=5)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=24) as executor:
             fetched_items = list(

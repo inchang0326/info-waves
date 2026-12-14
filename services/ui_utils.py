@@ -84,6 +84,7 @@ def get_brand_logo(brand_name: str) -> str:
         "이마트에브리데이": get_brand_fallback_badge("이마트에브리데이"),
         "이마트": "https://www.google.com/s2/favicons?domain=emart.ssg.com&sz=128",
         "코스트코": "https://www.google.com/s2/favicons?domain=costco.co.kr&sz=128",
+        "신세계사이먼프리미엄아울렛": "https://www.google.com/s2/favicons?domain=premiumoutlets.co.kr&sz=128",
         "신세계": "https://www.google.com/s2/favicons?domain=shinsegae.com&sz=128",
         "현대백화점": get_brand_fallback_badge("현대백화점"),
         "현대프리미엄아울렛": get_brand_fallback_badge("현대프리미엄아울렛"),

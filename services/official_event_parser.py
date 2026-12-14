@@ -1,6 +1,7 @@
 import html as html_lib
 import json
 import re
+import socket
 import threading
 import urllib.parse
 import warnings
@@ -120,7 +121,7 @@ NON_EVENT_TITLE_PATTERNS = (
     "점주 협의회",
     "가맹점주",
     "예비창업자",
-    # Negative pricing / competitor-attack / corporate-expansion / roundup / sports noise
+    # Negative pricing / competitor-attack / corporate-expansion / roundup / spam / sports noise
     "가격 올린",
     "정가보다",
     "꼼수",
@@ -131,10 +132,40 @@ NON_EVENT_TITLE_PATTERNS = (
     "대반격",
     "보고 있나",
     "견제",
+    "겨냥",
+    "갈아타",
+    "추가 대응",
+    "맞대결",
     "고객 잡기",
     "공세",
     "정면승부",
     "환승",
+    "휴무일",
+    "행운퀴즈",
+    "퀴즈 정답",
+    "정답…",
+    "정답은",
+    "토스플레이스",
+    "사장님을 위한",
+    "개점 이벤트",
+    "창업 프로모션",
+    "환송",
+    "가발",
+    "1인 미디어",
+    "꿀조합",
+    "시애틀",
+    "오픈런",
+    "당근엔",
+    "eps",
+    "1분기",
+    "2분기",
+    "3분기",
+    "4분기",
+    "예상 상회",
+    "컨센서스",
+    "가맹점 부담",
+    "전액 분담",
+    "비용 분담",
     "[분석]",
     "[단독]",
     "[사설]",
@@ -142,6 +173,11 @@ NON_EVENT_TITLE_PATTERNS = (
     "[유통단신]",
     "[식음료 단신]",
     "[단신]",
+    "[이슈]",
+    "[포착]",
+    "[오늘의 특가]",
+    "[이 주의",
+    "[리테일",
     "출점",
     "호점",
     "개관",
@@ -152,6 +188,16 @@ NON_EVENT_TITLE_PATTERNS = (
     "홈경기",
     "프로야구",
     "프로농구",
+)
+
+# Noise terms filtered only on third-party RSS news (not brand's own official event page)
+RSS_ONLY_NOISE_PATTERNS = (
+    "고향사랑기부",
+    "후원",
+    "기부",
+    "매출",
+    "상생",
+    "거래외국환은행",
 )
 
 POSITIVE_EVENT_KEYWORDS = (
@@ -189,7 +235,6 @@ POSITIVE_EVENT_KEYWORDS = (
     "행사",
     "선물",
     "할인가",
-    "행운퀴즈",
     "event",
     "sale",
     "deal",
@@ -255,26 +300,60 @@ def is_valid_consumer_event_title(title: str, *, require_positive_keyword: bool 
         if bad in lower:
             return False
     if require_positive_keyword:
-        if not any(kw in lower for kw in POSITIVE_EVENT_KEYWORDS):
+        for bad in RSS_ONLY_NOISE_PATTERNS:
+            if bad in lower:
+                return False
+        # Reject multi-brand hashtag roundups (e.g. '#배민 #뚜레쥬르 #정관장 #에잇세컨즈')
+        if clean.count("#") >= 2:
+            return False
+        # Reject multi-brand '·' listicle roundups (3+ brands listed with middot)
+        if clean.count("·") >= 3:
+            return False
+        # Reject head-to-head competitor comparison articles ('A vs B')
+        if re.search(r"(?<![a-z])vs\.?(?![a-z])", lower):
+            return False
+        # Strip store-category nouns ('할인점', '할인마트', '홀세일') so they don't falsely satisfy '할인'/'세일'
+        kw_target = re.sub(r"할인\s*(?:점|마트|매장)|홀세일", "", lower)
+        if not any(kw in kw_target for kw in POSITIVE_EVENT_KEYWORDS):
             return False
     return True
+
+
+def _infer_short_start_year(m1: int, ref: date) -> int:
+    """Infers year for a yearless start month `m1` relative to KST `ref` across Dec/Jan boundaries."""
+    if ref.month <= 2 and m1 >= 10:
+        return ref.year - 1
+    if ref.month >= 11 and m1 <= 2:
+        return ref.year + 1
+    return ref.year
 
 
 def extract_date_range(text: str, today: Optional[date] = None) -> Tuple[Optional[date], Optional[date]]:
     """
     Dynamically extracts (start_date, end_date) from Korean/standard date strings.
     Supports:
-      - 2026.12.01 ~ 2026.12.31 / 2026-12-01 - 2026-12-31 / 2026/12/01 ~ 2026/12/31
+      - 2026.12.01 ~ 2026.12.31 / 2026-12-01 - 2026-12-31 / 2026/12/01 ~ 2026/12/31 / 20261201 ~ 20261231
       - 2026.12.10 (Thu) - 12.23 (Wed) / 2026.12.01 ~ 12.31
       - 26.12.14 ~ 26.12.20 / 26.12.12 - 27.01.03
+      - 12월 7~11일 / 12월 1일 ~ 12월 31일 / 2026년 12월 1일 ~ 1월 5일
       - 12/8(화)~1/4(월) / 12.1~31 / 12.01~12.31
-      - ~ 2026.12.31 / ~12월 31일까지 / 12월 31일까지
+      - ~ 2026.12.31 / ~12월 31일까지 / 12월 31일까지 / ~12/31
+      - 26년 6-7월 / 26년 10~12월 / 26년 11월
     """
     if not text:
         return None, None
     ref = today or get_kst_today()
     s = re.sub(r"\([월화수목금토일A-Za-z]{1,3}\)", "", text)
     s = re.sub(r"\s+", " ", s)
+
+    # 0. Compact YYYYMMDD ~ YYYYMMDD (e.g. Burger King / Lotte World JSON APIs)
+    m = re.search(r"(?<!\d)(20\d{2})(\d{2})(\d{2})\s*[~\-–]\s*(20\d{2})(\d{2})(\d{2})(?!\d)", s)
+    if m:
+        y1, m1, d1, y2, m2, d2 = map(int, m.groups())
+        sd = _safe_date(y1, m1, d1)
+        ed = _safe_date(y2, m2, d2)
+        if sd or ed:
+            return sd, ed
 
     # 1. Full YYYY.MM.DD ~ YYYY.MM.DD (or YY.MM.DD ~ YY.MM.DD)
     m = re.search(
@@ -304,7 +383,36 @@ def extract_date_range(text: str, today: Optional[date] = None) -> Tuple[Optiona
         if sd or ed:
             return sd, ed
 
-    # 3. Short M/D ~ M/D or M.D ~ M.D (e.g. 12/8~1/4)
+    # 2b. Korean month-day range: (YYYY년)? M월 D(일)? ~ (YYYY년)? (M월)? D일
+    #     e.g. '12월 7~11일', '12월 1일 ~ 12월 10일', '2026년 12월 20일 ~ 2027년 1월 5일'
+    m = re.search(
+        r"(?:(?<!\d)(20\d{2}|2\d)\s*년\s*)?(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일?\s*[~\-–]\s*"
+        r"(?:(20\d{2}|2\d)\s*년\s*)?(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일",
+        s,
+    )
+    if m:
+        y1_s, m1_s, d1_s, y2_s, m2_s, d2_s = m.groups()
+        m1, d1, d2 = int(m1_s), int(d1_s), int(d2_s)
+        m2 = int(m2_s) if m2_s else m1
+        if 1 <= m1 <= 12 and 1 <= d1 <= 31 and 1 <= m2 <= 12 and 1 <= d2 <= 31:
+            if y1_s:
+                y1 = int(y1_s)
+                if y1 < 100:
+                    y1 += 2000
+            else:
+                y1 = _infer_short_start_year(m1, ref)
+            if y2_s:
+                y2 = int(y2_s)
+                if y2 < 100:
+                    y2 += 2000
+            else:
+                y2 = y1 + 1 if (m2 < m1) else y1
+            sd = _safe_date(y1, m1, d1)
+            ed = _safe_date(y2, m2, d2)
+            if sd and ed:
+                return sd, ed
+
+    # 3. Short M/D ~ M/D or M.D ~ M.D (e.g. 12/8~1/4, 12/1~12/25, 1/5~1/20)
     m = re.search(
         r"(?<!\d)(\d{1,2})\s*[./]\s*(\d{1,2})\s*[~\-–]\s*(\d{1,2})\s*[./]\s*(\d{1,2})(?!\d)",
         s,
@@ -312,10 +420,7 @@ def extract_date_range(text: str, today: Optional[date] = None) -> Tuple[Optiona
     if m:
         m1, d1, m2, d2 = map(int, m.groups())
         if 1 <= m1 <= 12 and 1 <= d1 <= 31 and 1 <= m2 <= 12 and 1 <= d2 <= 31:
-            y1 = ref.year
-            # Handle Dec start viewed in Jan
-            if m1 >= 10 and ref.month <= 2 and m2 <= 3:
-                y1 = ref.year - 1
+            y1 = _infer_short_start_year(m1, ref)
             y2 = y1 + 1 if m2 < m1 else y1
             sd = _safe_date(y1, m1, d1)
             ed = _safe_date(y2, m2, d2)
@@ -327,11 +432,7 @@ def extract_date_range(text: str, today: Optional[date] = None) -> Tuple[Optiona
     if m:
         m1, d1, d2 = map(int, m.groups())
         if 1 <= m1 <= 12 and 1 <= d1 <= 31 and d1 <= d2 <= 31:
-            y1 = ref.year
-            if m1 == 12 and ref.month == 1:
-                y1 = ref.year - 1
-            elif m1 == 1 and ref.month == 12:
-                y1 = ref.year + 1
+            y1 = _infer_short_start_year(m1, ref)
             sd = _safe_date(y1, m1, d1)
             ed = _safe_date(y1, m1, d2)
             if sd and ed:
@@ -345,7 +446,7 @@ def extract_date_range(text: str, today: Optional[date] = None) -> Tuple[Optiona
         if sd:
             return sd, None
 
-    # 6. Explicit deadline: ~ 2026.12.31 or 2026년 12월 31일까지 or ~12월 18일
+    # 6. Explicit deadline: ~ 2026.12.31 or 2026년 12월 31일까지 or ~12월 18일 or ~12/18
     m = re.search(r"(?:~|까지)\s*(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})", s)
     if not m:
         m = re.search(r"(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*일?\s*(?:까지|마감)", s)
@@ -358,26 +459,36 @@ def extract_date_range(text: str, today: Optional[date] = None) -> Tuple[Optiona
     m = re.search(r"(?:~\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(?:까지|마감)", s)
     if m:
         m2, d2 = map(int, m.groups())
-        y2 = ref.year
-        if ref.month == 12 and m2 <= 2:
-            y2 = ref.year + 1
-        elif ref.month == 1 and m2 == 12:
-            y2 = ref.year - 1
+        y2 = _infer_short_start_year(m2, ref)
         ed = _safe_date(y2, m2, d2)
         if ed:
             return None, ed
 
-    # 7. Past-year/past-month title hint like "26년 11월 ..." or "2026년 10월 ..."
-    m = re.search(r"(?<!\d)(20\d{2}|2\d)\s*년\s*(\d{1,2})\s*월(?!\s*\d{1,2}\s*일)", s)
+    m = re.search(r"~\s*(\d{1,2})\s*[./]\s*(\d{1,2})(?!\d|[./])", s)
     if m:
-        yy, mm = int(m.group(1)), int(m.group(2))
+        m2, d2 = map(int, m.groups())
+        if 1 <= m2 <= 12 and 1 <= d2 <= 31:
+            y2 = _infer_short_start_year(m2, ref)
+            ed = _safe_date(y2, m2, d2)
+            if ed:
+                return None, ed
+
+    # 7. Year + month or month-range hint: '26년 6-7월', '26년 10~12월', '26년 11월', '2026년 10월'
+    m = re.search(
+        r"(?<!\d)(20\d{2}|2\d)\s*년\s*(\d{1,2})(?:\s*[~\-–]\s*(\d{1,2}))?\s*월(?!\s*\d{1,2}\s*일)",
+        s,
+    )
+    if m:
+        yy = int(m.group(1))
+        m1 = int(m.group(2))
+        m2 = int(m.group(3)) if m.group(3) else m1
         if yy < 100:
             yy += 2000
-        if 1 <= mm <= 12:
-            # End of that month
-            next_m = date(yy + (1 if mm == 12 else 0), 1 if mm == 12 else mm + 1, 1)
+        if 1 <= m1 <= 12 and 1 <= m2 <= 12:
+            y2 = yy + 1 if m2 < m1 else yy
+            next_m = date(y2 + (1 if m2 == 12 else 0), 1 if m2 == 12 else m2 + 1, 1)
             ed = next_m - timedelta(days=1)
-            return date(yy, mm, 1), ed
+            return date(yy, m1, 1), ed
 
     return None, None
 
@@ -391,10 +502,15 @@ def is_event_active(title: str, date_text: str = "", today: Optional[date] = Non
     if is_ended_marker(combined):
         return False
 
-    # Check date range first from explicit date_text, then title
+    # Check date range from explicit date_text, and ALSO check title if date_text had no end date
     sd, ed = extract_date_range(date_text, ref) if date_text else (None, None)
-    if ed is None and sd is None:
-        sd, ed = extract_date_range(title, ref)
+    if ed is None and title:
+        t_sd, t_ed = extract_date_range(title, ref)
+        if t_ed is not None:
+            sd = sd or t_sd
+            ed = t_ed
+        elif sd is None:
+            sd = t_sd
 
     if ed is not None:
         if ed.year >= 2090:
@@ -424,8 +540,8 @@ def _clean_event_title(raw: str, max_len: int = 80) -> str:
         return ""
     t = html_lib.unescape(raw)
     t = re.sub(r"\s+", " ", t).strip()
-    # Strip leading stacked badges (e.g. 'D-17 프로모션 ...')
-    t = re.sub(r"^(?:(?:진행중|D-\d+|프로모션|공지)\s+)+", "", t)
+    # Strip leading stacked badges (e.g. 'D-17 프로모션 ...', 'EVENT ...')
+    t = re.sub(r"^(?:(?:진행중|D-\d+|프로모션|공지|EVENT)\s+)+", "", t)
     # Strip full or spaced date ranges (YYYY. MM. DD ~ YYYY. MM. DD, YY.MM.DD ~ YY.MM.DD)
     t = re.sub(
         r"\s*(?:이벤트\s*기간\s*:?\s*|기간\s*:?\s*)?"
@@ -442,9 +558,10 @@ def _clean_event_title(raw: str, max_len: int = 80) -> str:
     )
     t = re.sub(r"\s*(?:20)?\d{2}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}\s*[~\-–]\s*(?:소진\s*시\s*까지|종료\s*시\s*까지|상시)?", "", t)
     t = re.sub(r"\s+\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?$", "", t)
-    # Strip trailing boilerplate / view counts / banner tags (run after date stripping)
+    t = t.strip(" -|·:")
+    # Strip trailing boilerplate / view counts / banner tags (run after date & punctuation stripping)
     t = re.sub(
-        r"(?:\s*(?:상세\s*바로가기|상세보기|자세히\s*보기|더보기|진행중|이벤트\s*배너|HIT\s*:\s*\d+|조회\s*[\d,]+))+\s*$",
+        r"(?:\s*(?:상세\s*바로가기|상세보기|자세히\s*보기|더보기|진행중|판매중|이벤트\s*배너|HIT\s*:\s*\d+|조회\s*[\d,]+))+\s*$",
         "",
         t,
     )
@@ -506,8 +623,10 @@ def _pick_best_candidate(
                 prio = 1
 
         # Slight boost for explicit discount/promo keywords over plain notices
-        promo_boost = 0 if any(k in cleaned.lower() for k in ("할인", "세일", "쿠폰", "1+1", "2+1", "증정", "특가", "이벤트", "프로모션", "혜택", "콜라보", "사전예약", "적립")) else 1
+        promo_boost = 0 if any(k in cleaned.lower() for k in ("할인", "세일", "쿠폰", "1+1", "2+1", "증정", "무료", "특가", "이벤트", "프로모션", "혜택", "콜라보", "사전예약", "적립")) else 1
         period = format_period_suffix(sd, ed)
+        if period and ed and f"{ed.month}월 {ed.day}일" in cleaned:
+            period = ""
         active.append((prio * 10 + promo_boost, idx, {
             "title": f"{cleaned}{period}",
             "clean_title": cleaned,
@@ -571,6 +690,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://www.burgerking.co.kr",
         "event_url": "https://www.burgerking.co.kr/event/ongoing",
         "category": "외식/패스트푸드 및 피자/치킨",
+        "parser": "burgerking",
     },
     {
         "target": "롯데리아",
@@ -598,6 +718,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://www.mcdonalds.co.kr",
         "event_url": "https://www.mcdonalds.co.kr/kor/promotion/list",
         "category": "외식/패스트푸드 및 피자/치킨",
+        "parser": "mcdonalds",
     },
     {
         "target": "파파이스",
@@ -619,6 +740,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://pji.co.kr",
         "event_url": "https://pji.co.kr/event/ongoing",
         "category": "외식/패스트푸드 및 피자/치킨",
+        "parser": "papajohns",
     },
     {
         "target": "피자헛",
@@ -645,12 +767,14 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://bbq.co.kr",
         "event_url": "https://bbq.co.kr/events",
         "category": "외식/패스트푸드 및 피자/치킨",
+        "parser": "bbq",
     },
     {
         "target": "BHC",
         "main_url": "https://www.bhc.co.kr",
         "event_url": "https://www.bhc.co.kr/event/currentEvent",
         "category": "외식/패스트푸드 및 피자/치킨",
+        "parser": "bhc",
     },
     {
         "target": "푸라닭",
@@ -898,6 +1022,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://adventure.lotteworld.com",
         "event_url": "https://adventure.lotteworld.com/price/benefit",
         "category": "영화관 및 문화/테마파크",
+        "parser": "lotteworld",
     },
     {
         "target": "에버랜드",
@@ -924,6 +1049,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://www.lguplus.com/benefit-membership",
         "event_url": "https://www.lguplus.com/benefit-plus",
         "category": "통신사 멤버십 혜택",
+        "parser": "uplus",
     },
     {
         "target": "토스",
@@ -935,6 +1061,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://pay.naver.com/benefit/payment/list?firstCategory=ONLINE",
         "event_url": "https://pay.naver.com/benefit/payment/list?firstCategory=ONLINE",
         "category": "금융 및 앱테크",
+        "parser": "naverpay",
     },
     {
         "target": "카카오페이",
@@ -1012,6 +1139,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://www.bonif.co.kr",
         "event_url": "https://www.bonif.co.kr/event/list",
         "category": "외식/패스트푸드 및 피자/치킨",
+        "parser": "bonjuk",
     },
     {
         "target": "신전떡볶이",
@@ -1079,6 +1207,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
         "main_url": "https://sulbing.com",
         "event_url": "https://sapp.sulbing.com/event",
         "category": "카페 및 베이커리/디저트",
+        "parser": "sulbing",
     },
     {
         "target": "폴바셋",
@@ -1183,7 +1312,7 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
     {
         "target": "헤이팝 (heyPOP)",
         "main_url": "https://heypop.kr",
-        "event_url": "https://heypop.kr/n/?c=News",
+        "event_url": "https://heypop.kr/n/?c=POP-UP",
         "category": "팝업스토어 & 전시/행사",
         "parser": "heypop",
     },
@@ -1194,30 +1323,76 @@ BRAND_CATALOG: List[Dict[str, Any]] = [
 # Direct Official Brand Event Parsers
 # =============================================================================
 
+def _is_dns_error(exc: BaseException) -> bool:
+    """Walks an exception chain to determine whether it represents a DNS resolution error (NXDOMAIN/gaierror)."""
+    seen = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, socket.gaierror):
+            return True
+        name = type(cur).__name__
+        if "NameResolutionError" in name or "gaierror" in name:
+            return True
+        msg = str(cur).lower()
+        if any(m in msg for m in ("nameresolutionerror", "nodename nor servname", "getaddrinfo failed", "name or service not known")):
+            return True
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+        if cur is None and getattr(exc, "args", None):
+            for arg in exc.args:
+                if isinstance(arg, BaseException) and id(arg) not in seen:
+                    cur = arg
+                    break
+    return False
+
+
+def _normalize_detail_url(url: str) -> str:
+    """Normalizes default :443 port, strips trailing '&', and percent-encodes non-ASCII path segments."""
+    u = re.sub(r"^(https://[^/]+):443/", r"\1/", url).rstrip("&")
+    parsed = urllib.parse.urlsplit(u)
+    safe_path = urllib.parse.quote(urllib.parse.unquote(parsed.path), safe="/:@!$&'()*+,;=-._~%")
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, safe_path, parsed.query, parsed.fragment))
+
+
 class OfficialEventParser:
     """
     Fetches and parses live ongoing events directly from verified evergreen
     official brand event pages/APIs with dynamic KST-date freshness filtering.
     """
 
-    def __init__(self, http_get: Callable, http_post: Callable, timeout: int = 6):
+    def __init__(self, http_get: Callable, http_post: Callable, timeout: int = 5):
         self._get = http_get
         self._post = http_post
         self._timeout = timeout
         self._shared_lock = threading.Lock()
         self._shared_cache: Dict[str, Any] = {}
+        self._url_status: Dict[str, str] = {}
+
+    def get_url_status(self, url: str) -> Optional[str]:
+        with self._shared_lock:
+            return self._url_status.get(url)
+
+    def _record_url_status(self, url: str, status: str) -> None:
+        with self._shared_lock:
+            self._url_status[url] = status
 
     def _fetch_text(self, url: str, *, method: str = "GET", data: Optional[dict] = None, extra_headers: Optional[dict] = None) -> Tuple[int, str, str]:
         headers = dict(DEFAULT_HEADERS)
         if extra_headers:
             headers.update(extra_headers)
-        if method == "POST":
-            resp = self._post(url, headers=headers, data=data, timeout=self._timeout)
-        else:
-            resp = self._get(url, headers=headers, timeout=self._timeout)
+        try:
+            if method == "POST":
+                resp = self._post(url, headers=headers, data=data, timeout=self._timeout)
+            else:
+                resp = self._get(url, headers=headers, timeout=self._timeout)
+        except Exception as exc:
+            self._record_url_status(url, "dns_error" if _is_dns_error(exc) else "network_error")
+            raise
         status = getattr(resp, "status_code", 0)
         if status >= 400:
+            self._record_url_status(url, f"http_{status}")
             return status, getattr(resp, "url", url), ""
+        self._record_url_status(url, "ok")
         enc = getattr(resp, "encoding", None)
         if isinstance(enc, str) and enc.lower() in ("iso-8859-1", "ascii"):
             app_enc = getattr(resp, "apparent_encoding", None)
@@ -1251,8 +1426,7 @@ class OfficialEventParser:
             detail_url = best.get("detail_url") or brand_info.get("event_url") or brand_info.get("main_url")
             if not isinstance(detail_url, str) or not detail_url.startswith(("http://", "https://")):
                 detail_url = brand_info.get("event_url") or brand_info.get("main_url")
-            # Normalize redundant :443 default HTTPS port and trailing '&'
-            detail_url = re.sub(r"^(https://[^/]+):443/", r"\1/", detail_url).rstrip("&")
+            detail_url = _normalize_detail_url(detail_url)
             return {
                 "title": best["title"],
                 "detail_url": detail_url,
@@ -1323,6 +1497,8 @@ class OfficialEventParser:
         names = []
         for el in soup.select(".prod_text .name p, li.prod_list .name p"):
             n = " ".join(el.get_text(" ", strip=True).split())
+            # Strip CU's manufacturer prefix like '코카)' or '웅진)' to avoid unbalanced parens
+            n = re.sub(r"^[^()\s]{1,10}\)\s*", "", n).strip()
             if n and n not in names:
                 names.append(n)
             if len(names) >= 2:
@@ -1427,6 +1603,8 @@ class OfficialEventParser:
             # Prefer heading inside card so body blurb isn't glued
             h = a.find(["h2", "h3", "h4", "strong", "p"])
             txt = " ".join((h.get_text(" ", strip=True) if h else a.get_text(" ", strip=True)).split())
+            if len(txt) > 55 and "!" in txt[:55]:
+                txt = txt[: txt.index("!") + 1].strip()
             if txt:
                 out.append({
                     "title": txt,
@@ -2102,17 +2280,328 @@ class OfficialEventParser:
         _, final_url, text = self._fetch_text(b["event_url"])
         if not text:
             return []
-        # Extract Next.js RSC embedded coupon objects: activate_start_at / activate_end_at / title_comment
-        out = []
+        # 1. Nationwide event coupons in Next.js RSC payload: list_name / list_time / list_comment
+        nationwide = []
+        for m in re.finditer(
+            r'\\"list_name\\":\\"([^\\"]{4,70})\\",\\"list_time\\":\\"([^\\"]{0,45})\\"(?:,\\"list_comment\\":\\"([^\\"]{0,75})\\")?',
+            text,
+        ):
+            name = m.group(1).strip()
+            period = (m.group(2) or "").strip()
+            comment = (m.group(3) or "").strip()
+            title = f"{name} - {comment}" if (comment and comment not in name and len(name) < 30) else name
+            nationwide.append({
+                "title": title,
+                "date_text": period,
+                "detail_url": final_url,
+            })
+        # 2. Fallback to regional affiliate coupons: activate_start_at / activate_end_at / title_comment
+        regional = []
         for m in re.finditer(
             r'\\"activate_start_at\\":\\"(\d{4}-\d{2}-\d{2})[^\\"]*\\",\\"activate_end_at\\":\\"(\d{4}-\d{2}-\d{2})[^\\"]*\\".{0,250}?\\"title_comment\\":\\"([^\\"]{4,75})\\"',
             text,
         ):
             start_s, end_s, title = m.group(1), m.group(2), m.group(3)
-            out.append({
+            regional.append({
                 "title": title,
                 "date_text": f"{start_s} ~ {end_s}",
                 "detail_url": final_url,
+            })
+        return nationwide + regional
+
+    # --- Newly Added Direct Official JSON/HTML API Parsers ---
+
+    def _parse_burgerking(self, b, ref):
+        bk_msg = json.dumps({
+            "header": {
+                "result": True,
+                "error_code": "",
+                "error_text": "",
+                "info_text": "",
+                "message_version": "",
+                "login_session_id": "",
+                "trcode": "BKR0608",
+                "cd_call_chnn": "01",
+            },
+            "body": {"cdTypeEvent": "00", "page": "1", "pageCount": "20", "tpStatusEvent": "C"},
+        })
+        _, _, text = self._fetch_text(
+            "https://www.burgerking.co.kr/burgerking/BKR0608.json",
+            method="POST",
+            data={"message": bk_msg},
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        rows = (data.get("body") or {}).get("eventList") or []
+        # Sort newest start date first so current limited-time promos beat older ongoing launches
+        rows = sorted(rows, key=lambda r: str(r.get("dtStart") or ""), reverse=True)
+        out = []
+        for r in rows[:15]:
+            title = " ".join(str(r.get("eventTitle") or "").split())
+            sd = str(r.get("dtStart") or "").strip()
+            ed = str(r.get("dtEnd") or "").strip()
+            if not title:
+                continue
+            out.append({
+                "title": title,
+                "date_text": f"{sd} ~ {ed}".strip(" ~"),
+                "detail_url": b["event_url"],
+            })
+        return out
+
+    def _parse_mcdonalds(self, b, ref):
+        _, _, text = self._fetch_text(
+            "https://www.mcdonalds.co.kr/api/v1/kor/promotion/list?page=1&view_rows=10",
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        rows = (data.get("resultObject") or {}).get("list") or []
+        out = []
+        for r in rows:
+            if str(r.get("status") or "").upper() != "Y":
+                continue
+            title = " ".join(str(r.get("title") or "").split())
+            if not title or "앱에서 만나보세요" in title:
+                continue
+            sd = str(r.get("promotionStartDay") or "").strip()
+            ed = str(r.get("promotionEndDay") or "").strip()
+            out.append({
+                "title": title,
+                "date_text": f"{sd} ~ {ed}".strip(" ~"),
+                "detail_url": b["event_url"],
+            })
+        return out
+
+    def _parse_papajohns(self, b, ref):
+        _, final_url, text = self._fetch_text(b["event_url"])
+        if not text:
+            return []
+        soup = BeautifulSoup(text, "html.parser")
+        out = []
+        for a in soup.select("a[href*='/event/ongoing/']"):
+            href = a.get("href", "")
+            if not re.search(r"/event/ongoing/\d+", href):
+                continue
+            txt = " ".join(a.get_text(" ", strip=True).split())
+            if len(txt) < 5:
+                continue
+            out.append({
+                "title": txt,
+                "date_text": txt,
+                "detail_url": urllib.parse.urljoin(final_url, href),
+            })
+        return out
+
+    def _parse_bbq(self, b, ref):
+        _, _, text = self._fetch_text(
+            "https://bbq.co.kr/api/delivery/content/event?searchType=OPEN&page=1&size=10",
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        rows = data.get("content") or []
+        out = []
+        for r in rows:
+            title = " ".join(str(r.get("title") or "").split())
+            eid = r.get("id")
+            sd = str(r.get("startsAt") or "")[:10]
+            ed = str(r.get("endsAt") or "")[:10]
+            if not title:
+                continue
+            detail = f"https://bbq.co.kr/events/{eid}" if eid else b["event_url"]
+            out.append({
+                "title": title,
+                "date_text": f"{sd} ~ {ed}".strip(" ~"),
+                "detail_url": detail,
+            })
+        return out
+
+    def _parse_bhc(self, b, ref):
+        _, _, text = self._fetch_text(
+            "https://www.bhc.co.kr/api/v1/web/events/list",
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        rows = data.get("body") or []
+        out = []
+        for r in rows:
+            if str(r.get("isUse") or "Y").upper() != "Y":
+                continue
+            title = " ".join(str(r.get("eventNm") or "").split())
+            sd = str(r.get("startDate") or "")[:10]
+            ed = str(r.get("endDate") or "")[:10]
+            if not title:
+                continue
+            out.append({
+                "title": title,
+                "date_text": f"{sd} ~ {ed}".strip(" ~"),
+                "detail_url": b["event_url"],
+            })
+        return out
+
+    def _parse_bonjuk(self, b, ref):
+        _, _, text = self._fetch_text(
+            "https://api.bonif.co.kr/event/v1/list?pageNo=1&brdCd=BF101&evtEnd=N&rowSize=10",
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        rows = (data.get("data") or {}).get("eventList") or []
+        out = []
+        for r in rows:
+            brd_nm = str(r.get("brdNm") or "")
+            if brd_nm and "본죽" not in brd_nm:
+                continue
+            raw_title = re.sub(r"<br\s*/?>", " ", str(r.get("title") or ""), flags=re.I)
+            title = " ".join(raw_title.split())
+            idx = r.get("bdCmIdx")
+            sd = str(r.get("eventStYmd") or "").strip()
+            ed = str(r.get("eventEdYmd") or "").strip()
+            if not title:
+                continue
+            detail = f"https://www.bonif.co.kr/event/detail?bdCmIdx={idx}" if idx else b["event_url"]
+            out.append({
+                "title": title,
+                "date_text": f"{sd} ~ {ed}".strip(" ~"),
+                "detail_url": detail,
+            })
+        return out
+
+    def _parse_sulbing(self, b, ref):
+        today_iso = ref.strftime("%Y-%m-%d")
+        _, _, text = self._fetch_text(
+            f"https://app-api.easymembership.co.kr/api/v1/news?page=0&size=15&viewYn=Y&periodEndDt={today_iso}",
+            extra_headers={
+                "Accept": "application/json",
+                "headquarters-code": "HE9",
+                "Referer": "https://sapp.sulbing.com/",
+            },
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        rows = data.get("content") or []
+        out = []
+        for r in rows:
+            title = " ".join(str(r.get("title") or "").split())
+            sd = str(r.get("periodStartDt") or "")[:10]
+            ed = str(r.get("periodEndDt") or "")[:10]
+            if not title:
+                continue
+            out.append({
+                "title": title,
+                "date_text": f"{sd} ~ {ed}".strip(" ~"),
+                "detail_url": b["event_url"],
+            })
+        return out
+
+    def _parse_naverpay(self, b, ref):
+        out = []
+        _, _, b_text = self._fetch_text(
+            "https://pay.naver.com/web-api/pub/benefit/payment/banners/home?firstCategory=ONLINE",
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if b_text:
+            banners = json.loads(b_text)
+            if isinstance(banners, list):
+                for row in banners[:8]:
+                    if not isinstance(row, dict) or row.get("isAd"):
+                        continue
+                    t = " ".join(str(row.get("title") or "").split())
+                    sub = " ".join(re.sub(r"<br\s*/?>", " ", str(row.get("sub") or ""), flags=re.I).split())
+                    if not t:
+                        continue
+                    full = f"{t}: {sub}" if (sub and sub not in t) else t
+                    out.append({"title": full, "date_text": "", "detail_url": b["event_url"]})
+        if len(out) < 2:
+            _, _, a_text = self._fetch_text(
+                "https://pay.naver.com/web-api/pub/benefit/payment/accumulation-promotions?firstCategory=ONLINE&secondCategory=&page=1",
+                extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+            )
+            if a_text:
+                elems = (json.loads(a_text).get("elements") or [])[:6]
+                for el in elems:
+                    name = " ".join(str(el.get("promotionName") or "").split())
+                    benefit = " ".join(str(el.get("exposeTitle") or el.get("promotionDescription") or "").split())
+                    if name and benefit:
+                        out.append({"title": f"{name} {benefit}", "date_text": "", "detail_url": b["event_url"]})
+        return out
+
+    def _parse_uplus(self, b, ref):
+        _, _, text = self._fetch_text(
+            "https://www.lguplus.com/uhdc/slit/exhibition/v1/section/PCUpTpBenefitListSection?pcMobileDivisionType=PC&osType=ALL",
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        contents = (data.get("data") or {}).get("contentsList") or []
+        out = []
+        for cont in contents[:2]:
+            c_start = str(cont.get("exhibitionStartDateTime") or "")[:10]
+            c_end = str(cont.get("exhibitionEndDateTime") or "")[:10]
+            c_range = f"{c_start} ~ {c_end}".strip(" ~")
+            # Skip expired monthly exhibitions automatically
+            if c_range and not is_event_active("", c_range, ref):
+                continue
+            for det in (cont.get("contentsDetailList") or []):
+                html_str = det.get("exhibitionContentsHtmlContent") or ""
+                if not html_str:
+                    continue
+                soup = BeautifulSoup(html_str, "html.parser")
+                for li in soup.select("li"):
+                    t = " ".join(li.get_text(" ", strip=True).split())
+                    if len(t) < 8:
+                        continue
+                    m_day = re.search(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", t)
+                    if m_day:
+                        mm, dd = int(m_day.group(1)), int(m_day.group(2))
+                        yy = _infer_short_start_year(mm, ref)
+                        item_dt = _safe_date(yy, mm, dd)
+                        if item_dt and item_dt < ref:
+                            continue
+                        day_iso = item_dt.strftime("%Y-%m-%d") if item_dt else ""
+                        out.append({
+                            "title": f"유플투쁠 {t}",
+                            "date_text": f"{day_iso} ~ {day_iso}" if day_iso else c_range,
+                            "detail_url": b["event_url"],
+                        })
+                    if len(out) >= 8:
+                        break
+            if not out:
+                nm = " ".join(str(cont.get("exhibitionContentsNm") or "").split())
+                if nm:
+                    out.append({"title": nm, "date_text": c_range, "detail_url": b["event_url"]})
+        return out
+
+    def _parse_lotteworld(self, b, ref):
+        _, _, text = self._fetch_text(
+            "https://adventure.lotteworld.com/api/price/benefit/list?storeCd=HC01801&langCd=HC01701&page=1&size=10",
+            extra_headers={"Accept": "application/json", "Referer": b["event_url"]},
+        )
+        if not text:
+            return []
+        data = json.loads(text)
+        rows = data.get("list") or []
+        out = []
+        for r in rows:
+            title = " ".join(str(r.get("titl") or "").split())
+            sd = str(r.get("prgrsBgnDtFmt") or r.get("prgrsBgnDt") or "").strip()
+            ed = str(r.get("prgrsEndDtFmt") or r.get("prgrsEndDt") or "").strip()
+            if not title:
+                continue
+            out.append({
+                "title": title,
+                "date_text": f"{sd} ~ {ed}".strip(" ~"),
+                "detail_url": b["event_url"],
             })
         return out
 
