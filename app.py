@@ -434,7 +434,7 @@ st.markdown(f"""
         padding: 4px;
         box-shadow: 0 2px 6px rgba(0,0,0,0.05);
     }}
-    .info-card-brand {{ font-weight: 700; font-size: 1.2rem; color: var(--text-main); }}
+    .info-card-brand {{ font-weight: 700; font-size: 1.05rem; line-height: 1.3; word-break: keep-all; color: var(--text-main); }}
     .info-card-title {{ font-size: 1.05rem; color: var(--text-main); line-height: 1.6; font-weight: 500; opacity: 0.9; }}
     .info-card-branches {{ padding: 0 20px 16px; }}
     details.branches-details {{
@@ -891,7 +891,7 @@ else:
             is_expanded_g = True
             with st.expander(format_expander_title(category, len(items)), expanded=is_expanded_g):
                 col1, col2, col3 = st.columns(3)
-                for i, item in enumerate(items[:30]):
+                for i, item in enumerate(items):
                     col = [col1, col2, col3][i % 3]
                     target = item.get("target") or item.get("brand") or "알 수 없음"
                     title = str(item.get("title", "")).replace("✨ [실시간 혜택] ", "")

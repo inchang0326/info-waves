@@ -36,6 +36,7 @@ def get_brand_logo(brand_name: str) -> str:
         "씨유": "https://www.google.com/s2/favicons?domain=cu.bgfretail.com&sz=128",
         "GS25": get_brand_fallback_badge("GS25"),
         "지에스": get_brand_fallback_badge("GS25"),
+        "이마트24": get_brand_fallback_badge("이마트24"),
 
         # 패스트푸드 & 버거 & 피자 & 치킨
         "맥도날드": "https://cdn.jsdelivr.net/gh/simple-icons/simple-icons/icons/mcdonalds.svg",
@@ -70,7 +71,7 @@ def get_brand_logo(brand_name: str) -> str:
         "빽다방": "https://www.google.com/s2/favicons?domain=paikdabang.com&sz=128",
         "파리바게뜨": "https://www.google.com/s2/favicons?domain=paris.co.kr&sz=128",
         "파리바게트": "https://www.google.com/s2/favicons?domain=paris.co.kr&sz=128",
-        "파리크라상": "https://www.google.com/s2/favicons?domain=paris.co.kr&sz=128",
+        "파리크라상": get_brand_fallback_badge("파리크라상"),
         "뚜레쥬르": "https://www.google.com/s2/favicons?domain=tlj.co.kr&sz=128",
         "배스킨라빈스": "https://www.google.com/s2/favicons?domain=baskinrobbins.co.kr&sz=128",
 
@@ -79,15 +80,20 @@ def get_brand_logo(brand_name: str) -> str:
         "Olive Young": "https://www.google.com/s2/favicons?domain=oliveyoung.co.kr&sz=128",
         "홈플러스": "https://www.google.com/s2/favicons?domain=homeplus.co.kr&sz=128",
         "Homeplus": "https://www.google.com/s2/favicons?domain=homeplus.co.kr&sz=128",
+        "이마트 트레이더스": "https://www.google.com/s2/favicons?domain=traders.co.kr&sz=128",
+        "이마트에브리데이": get_brand_fallback_badge("이마트에브리데이"),
         "이마트": "https://www.google.com/s2/favicons?domain=emart.ssg.com&sz=128",
         "코스트코": "https://www.google.com/s2/favicons?domain=costco.co.kr&sz=128",
         "신세계": "https://www.google.com/s2/favicons?domain=shinsegae.com&sz=128",
-        "현대백화점": "https://www.google.com/s2/favicons?domain=ehyundai.com&sz=128",
+        "현대백화점": get_brand_fallback_badge("현대백화점"),
+        "현대프리미엄아울렛": get_brand_fallback_badge("현대프리미엄아울렛"),
         "롯데백화점": "https://www.google.com/s2/favicons?domain=lotteshopping.com&sz=128",
+        "롯데프리미엄아울렛": "https://www.google.com/s2/favicons?domain=lotteshopping.com&sz=128",
         "스타필드": "https://www.google.com/s2/favicons?domain=starfield.co.kr&sz=128",
         "유니클로": "https://cdn.jsdelivr.net/gh/simple-icons/simple-icons/icons/uniqlo.svg",
         "Uniqlo": "https://cdn.jsdelivr.net/gh/simple-icons/simple-icons/icons/uniqlo.svg",
-        "탑텐": "https://www.google.com/s2/favicons?domain=topten10mall.com&sz=128",
+        "탑텐": get_brand_fallback_badge("탑텐"),
+        "ABC마트": "https://www.google.com/s2/favicons?domain=abcmart.a-rt.com&sz=128",
         "CGV": "https://www.google.com/s2/favicons?domain=cgv.co.kr&sz=128",
         "롯데시네마": "https://www.google.com/s2/favicons?domain=lottecinema.co.kr&sz=128",
 
@@ -98,6 +104,7 @@ def get_brand_logo(brand_name: str) -> str:
         "유플투쁠": "https://www.google.com/s2/favicons?domain=lguplus.com&sz=128",
         "토스": "https://www.google.com/s2/favicons?domain=toss.im&sz=128",
         "네이버": "https://www.google.com/s2/favicons?domain=naver.com&sz=128",
+        "카카오페이": "https://www.google.com/s2/favicons?domain=kakaopay.com&sz=128",
         "카카오": "https://www.google.com/s2/favicons?domain=kakaocorp.com&sz=128",
 
         # 추가 브랜드
@@ -115,15 +122,17 @@ def get_brand_logo(brand_name: str) -> str:
         "신전떡볶이": get_brand_fallback_badge("신전떡볶이"),
         "할리스": get_brand_fallback_badge("할리스"),
         "GS더프레시": get_brand_fallback_badge("GS더프레시"),
+        "GS칼텍스": get_brand_fallback_badge("GS칼텍스"),
         "무인양품": get_brand_fallback_badge("무인양품"),
         "홍콩반점": "https://www.google.com/s2/favicons?domain=theborn.co.kr&sz=128",
         "헤이팝": "https://www.google.com/s2/favicons?domain=heypop.kr&sz=128",
         "롯데월드": get_brand_fallback_badge("롯데월드"),
     }
 
-    for key, logo_url in official_logos.items():
+    # Longest-key-first matching prevents substring hijacking (e.g. '이마트24' matched by '이마트')
+    for key in sorted(official_logos.keys(), key=len, reverse=True):
         if key in brand_clean:
-            return logo_url
+            return official_logos[key]
 
     eng_match = re.search(r'[a-zA-Z]{3,}', brand_clean)
     if eng_match:
@@ -174,22 +183,30 @@ def get_brand_fallback_badge(brand_name: str) -> str:
         "컴포즈커피": ("컴포즈", "#f59e0b", "#000000"),
         "빽다방": ("빽다방", "#1d4ed8", "#facc15"),
         "파리바게뜨": ("파바", "#002b49", "#ffffff"),
+        "파리크라상": ("PC", "#4a1c2e", "#f5e6c8"),
         "배스킨라빈스": ("BR", "#ff007f", "#0099ff"),
         "할리스": ("HL", "#ba1b22", "#ffffff"),
         "올리브영": ("올영", "#70b22d", "#ffffff"),
         "다이소": ("DS", "#dc2626", "#ffffff"),
+        "이마트에브리데이": ("에브리", "#f59e0b", "#1e293b"),
         "이마트": ("이마트", "#ffb800", "#000000"),
         "홈플러스": ("홈플", "#e11d48", "#ffffff"),
         "GS더프레시": ("GS", "#059669", "#ffffff"),
+        "GS칼텍스": ("GS", "#007a53", "#ffffff"),
         "무인양품": ("MUJI", "#7f1d1d", "#ffffff"),
+        "탑텐": ("T10", "#111827", "#ffffff"),
+        "ABC마트": ("ABC", "#dc2626", "#facc15"),
+        "현대백화점": ("현대", "#065f46", "#ffffff"),
+        "현대프리미엄아울렛": ("현아", "#065f46", "#fde047"),
         "CGV": ("CGV", "#ed1c24", "#ffffff"),
         "메가박스": ("MB", "#312e81", "#ffffff"),
         "롯데월드": ("LW", "#6b21a8", "#fde047"),
     }
 
     if brand_name and isinstance(brand_name, str):
-        for key, (text, bg_color, font_color) in fallback_badges.items():
+        for key in sorted(fallback_badges.keys(), key=len, reverse=True):
             if key in brand_clean:
+                text, bg_color, font_color = fallback_badges[key]
                 svg = (
                     f'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
                     f'<rect width="128" height="128" rx="28" fill="{bg_color}" stroke="rgba(255,255,255,0.3)" stroke-width="3"/>'
@@ -387,6 +404,7 @@ def generate_card_html(brand: str, title: str, link: str, branches: list = None)
             f'<img src="{logo_url}" '
             f'data-fallback="{fallback_badge}" '
             f'class="info-card-logo" alt="{escaped_brand}" referrerpolicy="no-referrer" />'
+            f'<span class="info-card-brand">{escaped_brand}</span>'
         )
 
     card_html = (

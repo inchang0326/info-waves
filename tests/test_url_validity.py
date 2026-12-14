@@ -1,43 +1,125 @@
+import concurrent.futures
+import socket
+import urllib.parse
 import pytest
 import requests
-import concurrent.futures
-from services.scraper_service import HybridOfficialScraper
+
+from services.scraper_service import FallbackUrlManager, HybridOfficialScraper
+
+# Browser-verified official domains whose edge WAF returns HTTP 403 to Python requests
+# (verified HTTP 200 in real Chromium browser)
+WAF_403_ALLOWED_HOSTS = {
+    "www.oliveyoung.co.kr",
+    "www.uniqlo.com",
+    "www.musinsa.com",
+}
+
+# Browser-verified official hosts omitting intermediate TLS cert (browsers fetch via AIA)
+SSL_AIA_ONLY_HOSTS = {
+    "www.norangtongdak.co.kr",
+    "norangtongdak.co.kr",
+}
+
 
 def test_all_brand_urls_non_404():
     """
-    Scraper의 모든 브랜드별 URL이 HTTP 404 및 500 오류를 발생시키지 않는지 병렬(ThreadPool) 검증합니다.
+    HybridOfficialScraper의 모든 브랜드 실효 클릭 URL(source_url 및 details)을
+    병렬(ThreadPool) 검증합니다:
+      1. DNS 해석 가능 & 루프백(127.0.0.1)/0.0.0.0 금지
+      2. HTTP 4xx/5xx 및 연결/타임아웃 예외 금지 (WAF 403 / AIA-only 화이트리스트 제외)
+      3. 로그인 벽(nidlogin), 파킹(공사중), Soft-404 본문 및 404 리다이렉트 금지
+      4. 네이버 검색결과(search.naver.com) 랜딩 금지
     """
     scraper = HybridOfficialScraper()
     items = scraper.scrape()
-    
-    desktop_ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-    mobile_ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1'
-    
-    def check_url(item):
+
+    assert len(items) >= 90, f"Expected >= 90 active brands, got {len(items)}"
+
+    headers = FallbackUrlManager.DEFAULT_HEADERS
+
+    def check_item(item):
         target = item.get("target")
-        url = item.get("details")
-        if not url:
-            return target, url, "No URL"
-        
+        urls_to_check = []
+        src = item.get("source_url")
+        det = item.get("details")
+        if src:
+            urls_to_check.append(("source_url", src))
+        if det and det != src:
+            urls_to_check.append(("details", det))
+        if not urls_to_check:
+            return target, "", "No URL"
+
         errors = []
-        for ua in [desktop_ua, mobile_ua]:
+        for field, url in urls_to_check:
+            if not url.startswith(("http://", "https://")):
+                errors.append((field, url, "Invalid scheme"))
+                continue
+            if "search.naver.com" in url:
+                errors.append((field, url, "Naver search landing"))
+                continue
+
+            parsed = urllib.parse.urlparse(url)
+            host = (parsed.hostname or "").lower()
+            if not host:
+                errors.append((field, url, "Missing hostname"))
+                continue
+
+            # 1. DNS & loopback validation (applies to ALL hosts including WAF/AIA)
             try:
-                res = requests.get(url, headers={'User-Agent': ua}, timeout=4, stream=True)
-                if res.status_code in (404, 500):
-                    errors.append((res.status_code, ua))
-            except Exception:
-                pass
+                ip = socket.gethostbyname(host)
+                if ip.startswith("127.") or ip == "0.0.0.0":
+                    errors.append((field, url, f"Loopback/invalid IP: {ip}"))
+                    continue
+            except Exception as dns_err:
+                errors.append((field, url, f"DNS error: {dns_err}"))
+                continue
+
+            if host in SSL_AIA_ONLY_HOSTS:
+                continue
+
+            # 2. HTTP status, redirect, login-wall, and Soft-404 body validation
+            resp = None
+            try:
+                resp = requests.get(url, headers=headers, timeout=8, stream=True, allow_redirects=True)
+                status = resp.status_code
+                if status == 403 and host in WAF_403_ALLOWED_HOSTS:
+                    continue
+                if status >= 400:
+                    errors.append((field, url, f"HTTP {status} -> {resp.url}"))
+                    continue
+
+                if FallbackUrlManager._is_bad_final_url(url, resp.url):
+                    errors.append((field, url, f"Bad redirect/login wall -> {resp.url}"))
+                    continue
+
+                chunks = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=4096):
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total >= 16384:
+                        break
+                enc = resp.encoding if (resp.encoding and resp.encoding.lower() not in ("iso-8859-1", "ascii")) else "utf-8"
+                snippet = b"".join(chunks).decode(enc, errors="ignore")
+                if FallbackUrlManager._is_soft_404_body(snippet):
+                    errors.append((field, url, f"Soft-404 / parked body at {resp.url}"))
+            except Exception as req_err:
+                errors.append((field, url, f"Request failed: {type(req_err).__name__}: {req_err}"))
+            finally:
+                if resp is not None:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+
         if errors:
-            return target, url, errors
+            return target, errors
         return None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=30) as executor:
-        results = list(executor.map(check_url, items))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=24) as executor:
+        results = list(executor.map(check_item, items))
 
-    broken_urls = [r for r in results if r is not None]
-    assert len(broken_urls) == 0, f"Found 404/500 error URLs: {broken_urls}"
-    
-    # 또한 어떤 브랜드도 네이버 검색결과(search.naver.com)로 랜딩되지 않는지 강력 검증
-    naver_search_urls = [item.get("details") for item in items if "search.naver.com" in item.get("details", "")]
-    assert len(naver_search_urls) == 0, f"Found Naver search landing URLs: {naver_search_urls}"
-
+    broken = [r for r in results if r is not None]
+    assert len(broken) == 0, f"Found broken/invalid brand landing URLs ({len(broken)}): {broken}"
