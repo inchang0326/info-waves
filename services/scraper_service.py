@@ -320,12 +320,17 @@ class FallbackUrlManager:
         *,
         check_body: bool = False,
         waf_tolerant: bool = False,
+        preserve_on_network_error: bool = False,
         timeout: int = 5,
     ) -> str:
         """
         Validates event_url via HTTP HEAD/GET request with Soft-404 and redirect detection.
-        If event_url is empty, invalid, returns 404/500/timeout, or serves a Soft-404/login wall,
+        If event_url is empty, invalid, returns 404/410/500, or serves a Soft-404/login wall,
         gracefully returns fallback_url.
+        When `preserve_on_network_error=True` (used for pre-verified curated evergreen Korean
+        official event URLs checked from overseas cloud servers), timeouts / connection drops /
+        WAF 403s do NOT falsely demote working user-clickable event pages to main_url, while
+        definitive 404/410/Soft-404/login-wall/root-redirect responses still safely fall back.
         """
         if not event_url or not isinstance(event_url, str) or not (event_url.startswith("http://") or event_url.startswith("https://")):
             return fallback_url
@@ -342,17 +347,18 @@ class FallbackUrlManager:
                 status = getattr(resp, "status_code", 500)
                 if status < 400 and not cls._is_bad_final_url(event_url, getattr(resp, "url", None)):
                     return event_url
-                if waf_tolerant and status == 403:
+                if waf_tolerant and status in (403, 429):
                     return event_url
             except Exception:
                 pass
 
         # Streamed GET check (reads only first 16KB for Soft-404 inspection)
         resp = None
+        network_failed = False
         try:
             resp = requests.get(event_url, headers=headers, timeout=timeout, stream=True, allow_redirects=True)
             status = getattr(resp, "status_code", 500)
-            if waf_tolerant and status == 403:
+            if waf_tolerant and status in (403, 429):
                 return event_url
             if status < 400:
                 if cls._is_bad_final_url(event_url, getattr(resp, "url", None)):
@@ -376,13 +382,16 @@ class FallbackUrlManager:
                         return fallback_url
                 return event_url
         except Exception:
-            pass
+            network_failed = True
         finally:
             if resp is not None:
                 try:
                     resp.close()
                 except Exception:
                     pass
+
+        if network_failed and preserve_on_network_error:
+            return event_url
 
         # Fallback to main brand page URL
         return fallback_url
@@ -636,7 +645,8 @@ class HybridOfficialScraper(AbstractScraper):
         # Stage 3: Evergreen official fallback title if 0 active events today
         final_title = event_title if event_title else f"{brand} 상시 혜택 및 이벤트 (공식 홈페이지 참조)"
 
-        # Validate landing URLs without falsely demoting WAF-protected or browser-verified AIA sites
+        # Validate landing URLs: preserve curated evergreen Korean event URLs against
+        # overseas US cloud geo-blocking/WAF timeouts while still demoting definitive 404/Soft-404/login-walls
         if waf_protected or ssl_aia_only:
             validated_main = main_url
             validated_event = event_url or main_url
@@ -648,7 +658,11 @@ class HybridOfficialScraper(AbstractScraper):
                     validated_event = event_url
                 else:
                     validated_event = FallbackUrlManager.resolve_valid_event_url(
-                        event_url, validated_main, check_body=True
+                        event_url,
+                        validated_main,
+                        check_body=True,
+                        waf_tolerant=True,
+                        preserve_on_network_error=True,
                     )
             else:
                 validated_event = validated_main

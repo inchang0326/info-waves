@@ -243,6 +243,30 @@ def test_fallback_url_manager_detects_soft_404_login_wall_and_root_redirect():
         )
         assert resolved == "https://www.oliveyoung.co.kr/store/main/getEventList.do"
 
+    # Overseas cloud IP geo-block/timeout preserves curated evergreen event_url when preserve_on_network_error=True,
+    # while explicit HTTP 404 STILL falls back to main_url!
+    with patch("services.scraper_service.requests.get", side_effect=TimeoutError("US IP geo-blocked")):
+        resolved = FallbackUrlManager.resolve_valid_event_url(
+            "https://cu.bgfretail.com/event/plus.do",
+            "https://cu.bgfretail.com",
+            check_body=True,
+            preserve_on_network_error=True,
+        )
+        assert resolved == "https://cu.bgfretail.com/event/plus.do"
+
+    with patch("services.scraper_service.requests.get") as mock_get:
+        resp404 = MagicMock()
+        resp404.status_code = 404
+        resp404.url = "https://cu.bgfretail.com/event/removed.do"
+        mock_get.return_value = resp404
+        resolved = FallbackUrlManager.resolve_valid_event_url(
+            "https://cu.bgfretail.com/event/removed.do",
+            "https://cu.bgfretail.com",
+            check_body=True,
+            preserve_on_network_error=True,
+        )
+        assert resolved == "https://cu.bgfretail.com"
+
 
 # =============================================================================
 # 4. Catalog Integrity, Logos, Card Brand Visibility & No Truncation Tests

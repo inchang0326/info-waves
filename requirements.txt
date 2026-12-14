@@ -7,7 +7,7 @@ pytest==8.1.1
 pydantic==2.6.4
 pydantic-settings==2.2.1
 streamlit==1.33.0
-# Keep numpy<2 and pyarrow<26 for streamlit==1.33.0 ABI compatibility (trigger clean reload for services/* official event parser updates)
+# Keep numpy<2 and pyarrow<26 for streamlit==1.33.0 ABI compatibility (trigger clean reload for geo-block-safe FallbackUrlManager)
 numpy==1.26.4
 pyarrow==25.0.1
 lxml==5.1.0

@@ -77,42 +77,55 @@ def test_all_brand_urls_non_404():
             if host in SSL_AIA_ONLY_HOSTS:
                 continue
 
-            # 2. HTTP status, redirect, login-wall, and Soft-404 body validation
-            resp = None
-            try:
-                resp = requests.get(url, headers=headers, timeout=8, stream=True, allow_redirects=True)
-                status = resp.status_code
-                if status == 403 and host in WAF_403_ALLOWED_HOSTS:
-                    continue
-                if status >= 400:
-                    errors.append((field, url, f"HTTP {status} -> {resp.url}"))
-                    continue
-
-                if FallbackUrlManager._is_bad_final_url(url, resp.url):
-                    errors.append((field, url, f"Bad redirect/login wall -> {resp.url}"))
-                    continue
-
-                chunks = []
-                total = 0
-                for chunk in resp.iter_content(chunk_size=4096):
-                    if not chunk:
+            # 2. HTTP status, redirect, login-wall, and Soft-404 body validation (with 1 retry on transient timeout)
+            last_err = None
+            for attempt in range(2):
+                resp = None
+                try:
+                    resp = requests.get(url, headers=headers, timeout=10, stream=True, allow_redirects=True)
+                    status = resp.status_code
+                    if status == 403 and host in WAF_403_ALLOWED_HOSTS:
+                        last_err = None
                         break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                    if total >= 16384:
+                    if status >= 400:
+                        last_err = (field, url, f"HTTP {status} -> {resp.url}")
                         break
-                enc = resp.encoding if (resp.encoding and resp.encoding.lower() not in ("iso-8859-1", "ascii")) else "utf-8"
-                snippet = b"".join(chunks).decode(enc, errors="ignore")
-                if FallbackUrlManager._is_soft_404_body(snippet):
-                    errors.append((field, url, f"Soft-404 / parked body at {resp.url}"))
-            except Exception as req_err:
-                errors.append((field, url, f"Request failed: {type(req_err).__name__}: {req_err}"))
-            finally:
-                if resp is not None:
-                    try:
-                        resp.close()
-                    except Exception:
-                        pass
+
+                    if FallbackUrlManager._is_bad_final_url(url, resp.url):
+                        last_err = (field, url, f"Bad redirect/login wall -> {resp.url}")
+                        break
+
+                    chunks = []
+                    total = 0
+                    for chunk in resp.iter_content(chunk_size=4096):
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        total += len(chunk)
+                        if total >= 16384:
+                            break
+                    enc = resp.encoding if (resp.encoding and resp.encoding.lower() not in ("iso-8859-1", "ascii")) else "utf-8"
+                    snippet = b"".join(chunks).decode(enc, errors="ignore")
+                    if FallbackUrlManager._is_soft_404_body(snippet):
+                        last_err = (field, url, f"Soft-404 / parked body at {resp.url}")
+                        break
+                    last_err = None
+                    break
+                except requests.exceptions.Timeout as req_err:
+                    last_err = (field, url, f"Request failed: {type(req_err).__name__}: {req_err}")
+                    if attempt == 0:
+                        continue
+                except Exception as req_err:
+                    last_err = (field, url, f"Request failed: {type(req_err).__name__}: {req_err}")
+                    break
+                finally:
+                    if resp is not None:
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
+            if last_err is not None:
+                errors.append(last_err)
 
         if errors:
             return target, errors
